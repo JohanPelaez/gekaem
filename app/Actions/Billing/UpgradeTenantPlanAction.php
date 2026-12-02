@@ -5,15 +5,18 @@ declare(strict_types=1);
 namespace App\Actions\Billing;
 
 use App\Actions\Team\AddTeamMemberAction;
+use App\Models\BillingTransaction;
 use App\Models\Tenant;
-use App\Services\Bold\BoldPaymentService;
+use App\Services\WompiService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class UpgradeTenantPlanAction
 {
     public function __construct(
-        protected BoldPaymentService $boldService,
+        protected WompiService $wompiService,
+        protected ApplyBillingTransactionAction $applyTransactionAction,
         protected AddTeamMemberAction $addMemberAction
     ) {}
 
@@ -38,11 +41,11 @@ class UpgradeTenantPlanAction
             return $tenant->refresh();
         }
 
-        // Si la suscripción está activa, cobrar la diferencia del ciclo hacia Plan Profesional
+        // Si la suscripción está activa, cobrar la diferencia del ciclo hacia Plan Profesional vía Wompi
         if ($tenant->subscription_status === 'active') {
-            if (!$tenant->hasValidPaymentMethod()) {
+            if (empty($tenant->wompi_payment_source_id)) {
                 throw ValidationException::withMessages([
-                    'plan' => 'Debes registrar un método de pago válido antes de cambiar al Plan Profesional.',
+                    'plan' => 'Debes registrar un método de pago válido en Wompi antes de cambiar al Plan Profesional.',
                 ]);
             }
 
@@ -51,11 +54,35 @@ class UpgradeTenantPlanAction
             $difference = max(0, $proTotal - $currentTotal);
 
             if ($difference > 0) {
-                $this->boldService->chargeToken(
-                    $tenant,
+                $reference = 'GK-PRO-' . $tenant->id . '-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(4));
+                $ownerEmail = $tenant->email ?: (string) ($tenant->users()->wherePivot('role', 'owner')->value('email') ?? 'facturacion@gekaem.com');
+
+                $tx = BillingTransaction::withoutGlobalScope('tenant')->create([
+                    'tenant_id' => $tenant->id,
+                    'reference' => $reference,
+                    'purpose' => 'upgrade',
+                    'plan_type' => 'pro',
+                    'billing_cycle' => $tenant->isAnnual() ? 'annual' : 'monthly',
+                    'amount' => $difference,
+                    'amount_in_cents' => $difference * 100,
+                    'currency' => 'COP',
+                    'status' => 'PENDING',
+                ]);
+
+                $wompiData = $this->wompiService->chargePaymentSource(
+                    $tenant->wompi_payment_source_id,
                     $difference,
-                    'Upgrade a Plan Profesional (Diferencia de Ciclo)'
+                    $reference,
+                    $ownerEmail,
+                    false
                 );
+
+                $tx = $this->applyTransactionAction->execute($tx, $wompiData);
+                if (in_array($tx->status, ['DECLINED', 'ERROR', 'VOIDED'], true)) {
+                    throw ValidationException::withMessages([
+                        'plan' => 'El cobro de actualización en Wompi fue rechazado: ' . ($tx->status_message ?: $tx->status),
+                    ]);
+                }
             }
         }
 

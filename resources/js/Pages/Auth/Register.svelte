@@ -480,7 +480,7 @@
                         </div>
                     </div>
 
-                    <!-- 6. Acordeón Opcional: Agregar Método de Pago Bold -->
+                    <!-- 6. Acordeón Opcional: Agregar Método de Pago Wompi -->
                     <div class="pt-2">
                         <div class="rounded-2xl border {showCardAccordion ? 'border-[#4F46E5]/60 bg-[#121927]' : 'border-slate-800 bg-[#0B0F17]'} transition-all duration-200 overflow-hidden">
                             <button
@@ -503,7 +503,7 @@
                                             </span>
                                         </div>
                                         <p class="text-[11px] text-slate-400 mt-0.5">
-                                            Configura tu tarjeta de forma segura con Bold y asegura continuidad para tu taller.
+                                            Configura tu tarjeta de forma segura con Wompi (PCI-DSS) y asegura continuidad para tu taller.
                                         </p>
                                     </div>
                                 </div>
@@ -522,7 +522,7 @@
                                                 No se te hará ningún cobro hoy. Tus primeros 15 días son 100% gratis.
                                             </p>
                                             <p class="text-slate-400 text-[11px]">
-                                                El cobro automático del plan comenzará únicamente al finalizar tu prueba. Tokenización segura protegida por Bold.
+                                                El cobro automático del plan comenzará únicamente al finalizar tu prueba. Pagos seguros con Wompi (PCI-DSS).
                                             </p>
                                         </div>
                                     </div>

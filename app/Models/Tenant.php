@@ -43,8 +43,12 @@ class Tenant extends Model
         'current_period_ends_at',
         'bold_customer_id',
         'payment_method_token',
+        'wompi_payment_source_id',
         'card_last_four',
         'card_brand',
+        'card_exp_month',
+        'card_exp_year',
+        'payment_gateway',
     ];
 
     /**
@@ -89,11 +93,11 @@ class Tenant extends Model
     }
 
     /**
-     * Determine whether the tenant has a valid payment method on file.
+     * Determine whether the tenant has a valid Wompi payment source on file.
      */
     public function hasValidPaymentMethod(): bool
     {
-        return !empty($this->payment_method_token);
+        return !empty($this->wompi_payment_source_id);
     }
 
     /**
@@ -340,8 +344,11 @@ class Tenant extends Model
             'billing_cycle' => $cycle,
             'subscription_status' => (string) ($this->subscription_status ?? 'trialing'),
             'has_payment_method' => $this->hasValidPaymentMethod(),
+            'payment_gateway' => (string) ($this->payment_gateway ?? 'wompi'),
             'card_brand' => $this->card_brand,
             'card_last_four' => $this->card_last_four,
+            'card_exp_month' => $this->card_exp_month,
+            'card_exp_year' => $this->card_exp_year,
             'subscription_total' => $this->calculateSubscriptionTotal($planType, $cycle),
             'quotas' => [
                 'ceo' => [
@@ -560,6 +567,16 @@ class Tenant extends Model
     }
 
     /**
+     * Get the billing transactions belonging to the tenant.
+     *
+     * @return HasMany<BillingTransaction>
+     */
+    public function billingTransactions(): HasMany
+    {
+        return $this->hasMany(BillingTransaction::class);
+    }
+
+    /**
      * Ensure default base data (OrderStatuses, Workflows & Stages, UnitsOfMeasure) exists for a tenant.
      */
     public static function ensureDefaultData(int $tenantId): void
@@ -639,6 +656,9 @@ class Tenant extends Model
             }
             if ($tenant->current_period_ends_at === null) {
                 $tenant->current_period_ends_at = $tenant->trial_ends_at ?? now()->addMonth();
+            }
+            if (empty($tenant->payment_gateway)) {
+                $tenant->payment_gateway = 'wompi';
             }
         });
 

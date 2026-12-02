@@ -301,7 +301,7 @@
                 icon: 'settings',
             },
             {
-                name: 'Suscripción / Bold',
+                name: 'Suscripción / Wompi',
                 href: '/settings/billing',
                 badge: auth?.tenant?.is_trial_expired && !auth?.tenant?.has_payment_method
                     ? 'Bloqueado'

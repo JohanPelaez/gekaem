@@ -1,6 +1,7 @@
 <script>
     import { Link, router } from '@inertiajs/svelte';
     import { csrfFetch } from '../Utils/csrfFetch.js';
+    import { pollBillingTransaction } from '../Utils/wompiClient.js';
 
     let {
         open = false,
@@ -11,6 +12,7 @@
     } = $props();
 
     let purchasing = $state(false);
+    let purchaseStatusText = $state('');
     let errorMessage = $state('');
 
     const FALLBACK_ADDONS = {
@@ -91,12 +93,14 @@
     function handleClose() {
         if (purchasing) return;
         errorMessage = '';
+        purchaseStatusText = '';
         onClose();
     }
 
     async function handlePurchase() {
         if (purchasing) return;
         purchasing = true;
+        purchaseStatusText = 'Procesando cobro seguro con Wompi...';
         errorMessage = '';
 
         try {
@@ -111,17 +115,42 @@
 
             const data = await res.json().catch(() => ({}));
 
-            if (!res.ok) {
+            if (!res.ok || data?.success === false) {
                 if (data.requires_payment_method && data.redirect_url) {
-                    errorMessage = data.message || 'Debes registrar una tarjeta en Facturación primero.';
+                    errorMessage = data.message || 'Debes registrar una tarjeta en Wompi primero.';
                     return;
                 }
                 errorMessage = data.message || 'No fue posible procesar la compra del adicional. Intenta nuevamente.';
                 return;
             }
 
+            let finalPayload = data;
+
+            if (data.transaction_id && data.status === 'PENDING') {
+                purchaseStatusText = 'Procesando cobro seguro con Wompi...';
+                const pollResult = await pollBillingTransaction(data.transaction_id);
+
+                if (pollResult.status === 'DECLINED' || pollResult.status === 'ERROR' || pollResult.status === 'VOIDED') {
+                    errorMessage = pollResult.status_message || pollResult.message || 'El pago fue rechazado por Wompi. Verifica tu tarjeta e intenta nuevamente.';
+                    return;
+                }
+
+                if (pollResult.status !== 'APPROVED') {
+                    errorMessage = pollResult.message || 'El cobro sigue en verificación con Wompi. Verifica tu historial en unos segundos.';
+                    return;
+                }
+
+                finalPayload = {
+                    ...data,
+                    ...pollResult,
+                };
+            } else if (data.status === 'DECLINED' || data.status === 'ERROR' || data.status === 'VOIDED') {
+                errorMessage = data.message || 'El cobro fue rechazado por Wompi. Verifica tu tarjeta e intenta nuevamente.';
+                return;
+            }
+
             if (typeof onPurchased === 'function') {
-                onPurchased(data);
+                onPurchased(finalPayload);
             }
 
             router.reload({
@@ -132,9 +161,10 @@
 
             onClose();
         } catch (err) {
-            errorMessage = err?.message || 'Error de conexión al procesar la compra.';
+            errorMessage = err?.message || 'Error de conexión al procesar la compra con Wompi.';
         } finally {
             purchasing = false;
+            purchaseStatusText = '';
         }
     }
 </script>
@@ -271,11 +301,11 @@
                 <div class="space-y-3 pt-1">
                     {#if isTrialing}
                         <p class="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl p-2.5">
-                            ✨ Estás en periodo de prueba con tarjeta registrada ({planQuotas?.card_brand ?? 'Tarjeta'} •••• {planQuotas?.card_last_four ?? '****'}). El cupo se activa de inmediato y su valor se sumará a tu renovación al terminar los 15 días.
+                            ✨ Estás en periodo de prueba con tarjeta registrada en Wompi ({planQuotas?.card_brand ?? 'Tarjeta'} •••• {planQuotas?.card_last_four ?? '****'}). El cupo se activa de inmediato y su valor se sumará a tu renovación al terminar los 15 días.
                         </p>
                     {:else}
                         <p class="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl p-2.5">
-                            💳 Se procesará el cobro inmediato en tu tarjeta {planQuotas?.card_brand ?? ''} terminada en <strong>{planQuotas?.card_last_four ?? '****'}</strong> y tu cupo quedará habilitado al instante.
+                            💳 Se procesará el cobro inmediato con Wompi (PCI-DSS) en tu tarjeta {planQuotas?.card_brand ?? ''} terminada en <strong>{planQuotas?.card_last_four ?? '****'}</strong> y tu cupo quedará habilitado al instante.
                         </p>
                     {/if}
 
@@ -295,7 +325,8 @@
                             class="px-5 py-2.5 rounded-xl text-xs font-extrabold bg-[#4F46E5] hover:bg-[#4338CA] text-white shadow-md shadow-[#4F46E5]/25 transition-all disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
                         >
                             {#if purchasing}
-                                <span>Procesando compra...</span>
+                                <span class="animate-spin">⏳</span>
+                                <span>{purchaseStatusText || 'Procesando cobro seguro con Wompi...'}</span>
                             {:else}
                                 <span>💳 Comprar Adicional Ahora ({formatCOP(activePrice)} COP)</span>
                             {/if}
@@ -305,7 +336,7 @@
             {:else}
                 <div class="space-y-3 pt-1">
                     <div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs font-semibold">
-                        Registra tu tarjeta en Facturación para habilitar la compra de adicionales.
+                        Registra tu tarjeta en Wompi (Pagos seguros PCI-DSS) para habilitar la compra de adicionales.
                     </div>
                     <div class="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2">
                         <button
@@ -319,7 +350,7 @@
                             href={`/settings/billing?buy_addon=${normalizedType}`}
                             class="px-5 py-2.5 rounded-xl text-xs font-extrabold bg-[#4F46E5] hover:bg-[#4338CA] text-white shadow-md shadow-[#4F46E5]/25 transition-all flex items-center justify-center gap-1.5"
                         >
-                            <span>💳 Ir a Registrar Tarjeta y Comprar</span>
+                            <span>💳 Registrar Tarjeta en Wompi y Comprar</span>
                         </Link>
                     </div>
                 </div>

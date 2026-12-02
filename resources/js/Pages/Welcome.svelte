@@ -500,7 +500,7 @@
         {
             question: "¿Cómo se realizan los pagos en Colombia y necesito instalar algo?",
             answer:
-                "Los pagos recurrentes se procesan de forma segura mediante pasarela Bold con tarjetas de crédito o débito (Visa, Mastercard, Amex y Diners). Además, gipPyme funciona 100% en la nube desde cualquier navegador web en computadores, tablets o celulares, sin instalaciones técnicas.",
+                "Los pagos recurrentes se procesan de forma segura con Wompi (PCI-DSS) usando tarjetas de crédito o débito (Visa, Mastercard y Amex). Además, gipPyme funciona 100% en la nube desde cualquier navegador web en computadores, tablets o celulares, sin instalaciones técnicas.",
         },
     ];
 

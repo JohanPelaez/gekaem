@@ -4,15 +4,18 @@ declare(strict_types=1);
 
 namespace App\Actions\Billing;
 
+use App\Models\BillingTransaction;
 use App\Models\Tenant;
-use App\Services\Bold\BoldPaymentService;
+use App\Services\WompiService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class ChangeSubscriptionAction
 {
     public function __construct(
-        protected BoldPaymentService $boldService
+        protected WompiService $wompiService,
+        protected ApplyBillingTransactionAction $applyTransactionAction
     ) {}
 
     /**
@@ -60,18 +63,51 @@ class ChangeSubscriptionAction
         $amountCharged = 0;
 
         if ($tenant->subscription_status === 'active' && $newTotal > $currentTotal) {
-            if (!$tenant->hasValidPaymentMethod()) {
+            if (empty($tenant->wompi_payment_source_id)) {
                 throw ValidationException::withMessages([
-                    'plan_type' => 'Debes registrar una tarjeta válida antes de actualizar tu plan o ciclo.',
+                    'plan_type' => 'Debes registrar una tarjeta válida en Wompi antes de actualizar tu plan o ciclo.',
                 ]);
             }
 
             $difference = $newTotal - $currentTotal;
-            $this->boldService->chargeToken(
-                $tenant,
+            $reference = 'GK-UPG-' . $tenant->id . '-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(4));
+            $ownerEmail = $tenant->email ?: (string) ($tenant->users()->wherePivot('role', 'owner')->value('email') ?? 'facturacion@gekaem.com');
+
+            $tx = BillingTransaction::withoutGlobalScope('tenant')->create([
+                'tenant_id' => $tenant->id,
+                'reference' => $reference,
+                'purpose' => 'upgrade',
+                'plan_type' => $normalizedPlan,
+                'billing_cycle' => $normalizedCycle,
+                'amount' => $difference,
+                'amount_in_cents' => $difference * 100,
+                'currency' => 'COP',
+                'status' => 'PENDING',
+            ]);
+
+            $wompiData = $this->wompiService->chargePaymentSource(
+                $tenant->wompi_payment_source_id,
                 $difference,
-                "Cambio de suscripción a {$planName} · Ciclo {$cycleLabel}"
+                $reference,
+                $ownerEmail,
+                false
             );
+
+            $tx = $this->applyTransactionAction->execute($tx, $wompiData);
+            if ($tx->status === 'PENDING' && !empty($tx->wompi_transaction_id)) {
+                sleep(2);
+                $refreshed = $this->wompiService->getTransaction($tx->wompi_transaction_id);
+                if ($refreshed !== null) {
+                    $tx = $this->applyTransactionAction->execute($tx, $refreshed);
+                }
+            }
+
+            if (in_array($tx->status, ['DECLINED', 'ERROR', 'VOIDED'], true)) {
+                throw ValidationException::withMessages([
+                    'plan_type' => 'El cobro de actualización en Wompi fue rechazado: ' . ($tx->status_message ?: $tx->status),
+                ]);
+            }
+
             $chargedImmediately = true;
             $amountCharged = $difference;
         }

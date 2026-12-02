@@ -6,9 +6,8 @@ namespace App\Http\Controllers;
 
 use App\Actions\Billing\ChangeSubscriptionAction;
 use App\Actions\Billing\PurchaseAddonAction;
-use App\Actions\Billing\UpdatePaymentMethodAction;
 use App\Actions\Billing\UpgradeTenantPlanAction;
-use App\Http\Requests\UpdatePaymentMethodRequest;
+use App\Models\BillingTransaction;
 use App\Models\Tenant;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
@@ -42,38 +41,6 @@ class PaymentController extends Controller
             'plansCatalog' => config('plans'),
             'buyAddon' => $buyAddon,
         ]);
-    }
-
-    /**
-     * Update the recurring payment method via Bold tokenization.
-     */
-    public function updatePaymentMethod(
-        UpdatePaymentMethodRequest $request,
-        UpdatePaymentMethodAction $action
-    ): RedirectResponse {
-        /** @var Tenant $tenant */
-        $tenant = $request->user()->currentTenant();
-
-        $result = $action->execute($request->validated(), $tenant);
-        $cycleLabel = $result['tenant']->isAnnual() ? 'anual' : 'mensual';
-
-        $queryParams = [];
-        $buyAddon = $request->input('buy_addon');
-        if (in_array($buyAddon, ['ceo', 'worker', 'workflow'], true)) {
-            $queryParams['buy_addon'] = $buyAddon;
-        }
-
-        if ($result['charged_immediately']) {
-            return redirect()->route('settings.billing', $queryParams)->with(
-                'success',
-                "¡Pago procesado con éxito! Tu taller ha sido reactivado y tu suscripción {$cycleLabel} quedó configurada."
-            );
-        }
-
-        return redirect()->route('settings.billing', $queryParams)->with(
-            'success',
-            '¡Tarjeta tokenizada con éxito en Bold! Tu método de pago recurrente ha sido registrado y tu taller está habilitado.'
-        );
     }
 
     /**
@@ -207,8 +174,11 @@ class PaymentController extends Controller
             'is_trial_expired' => $tenant->isTrialExpired(),
             'current_period_ends_at' => $tenant->current_period_ends_at?->format('d/m/Y'),
             'has_payment_method' => $tenant->hasValidPaymentMethod(),
+            'payment_gateway' => (string) ($tenant->payment_gateway ?? 'wompi'),
             'card_brand' => $tenant->card_brand,
             'card_last_four' => $tenant->card_last_four,
+            'card_exp_month' => $tenant->card_exp_month,
+            'card_exp_year' => $tenant->card_exp_year,
             'extra_ceo_seats' => $extraCeo,
             'extra_worker_seats' => $extraWorker,
             'extra_workflows' => $extraWorkflow,
@@ -225,31 +195,49 @@ class PaymentController extends Controller
     }
 
     /**
-     * Generate billing history receipts for subscriptions.
+     * Generate billing history receipts from Wompi billing_transactions and legacy history.
      *
      * @return list<array{id: string, date: string, description: string, amount: int, status: string, card_brand: string|null, card_last_four: string|null}>
      */
     protected function getBillingHistory(Tenant $tenant): array
     {
-        $history = $tenant->settings['billing_history'] ?? [];
+        $transactions = BillingTransaction::withoutGlobalScope('tenant')
+            ->where('tenant_id', $tenant->id)
+            ->orderByDesc('created_at')
+            ->limit(25)
+            ->get()
+            ->map(function (BillingTransaction $tx) use ($tenant): array {
+                $statusLabel = match ($tx->status) {
+                    'APPROVED' => 'Pagado',
+                    'PENDING' => 'Pendiente',
+                    'DECLINED' => 'Rechazado',
+                    'VOIDED' => 'Anulado',
+                    default => 'Error',
+                };
 
-        if (!$tenant->hasValidPaymentMethod() && $tenant->subscription_status === 'trialing') {
-            return $history;
-        }
+                $description = match ($tx->purpose) {
+                    'addon' => 'Adicional: ' . ($tx->addon_quantity ?? 1) . ' × ' . strtoupper((string) $tx->addon_type),
+                    'upgrade' => 'Actualización de Plan (' . ($tx->billing_cycle === 'annual' ? 'Anual' : 'Mensual') . ')',
+                    'renewal' => 'Renovación de Suscripción (' . ($tx->billing_cycle === 'annual' ? 'Anual' : 'Mensual') . ')',
+                    default => 'Suscripción (' . ($tx->billing_cycle === 'annual' ? 'Anual' : 'Mensual') . ')',
+                };
 
-        $planName = (string) ($tenant->planConfig()['name'] ?? 'Plan Básico');
-        $cycleLabel = $tenant->isAnnual() ? 'Anual (20% OFF)' : 'Mensual';
+                return [
+                    'id' => $tx->reference,
+                    'date' => $tx->created_at?->format('d/m/Y') ?? now()->format('d/m/Y'),
+                    'description' => $description,
+                    'amount' => (int) $tx->amount,
+                    'status' => $statusLabel,
+                    'card_brand' => $tenant->card_brand,
+                    'card_last_four' => $tenant->card_last_four,
+                ];
+            })
+            ->all();
 
-        $baseReceipt = [
-            'id' => 'REC-' . strtoupper(substr(md5((string) $tenant->id), 0, 8)),
-            'date' => now()->format('d/m/Y'),
-            'description' => "Suscripción {$cycleLabel} - {$planName}",
-            'amount' => $tenant->calculateSubscriptionTotal(),
-            'status' => 'Pagado',
-            'card_brand' => $tenant->card_brand,
-            'card_last_four' => $tenant->card_last_four,
-        ];
+        $legacyHistory = is_array($tenant->settings['billing_history'] ?? null)
+            ? $tenant->settings['billing_history']
+            : [];
 
-        return array_values([$baseReceipt, ...$history]);
+        return array_values([...$transactions, ...$legacyHistory]);
     }
 }

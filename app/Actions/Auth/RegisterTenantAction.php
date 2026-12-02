@@ -6,20 +6,15 @@ namespace App\Actions\Auth;
 
 use App\Models\Tenant;
 use App\Models\User;
-use App\Services\Bold\BoldPaymentService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 
 class RegisterTenantAction
 {
-    public function __construct(
-        protected BoldPaymentService $boldService
-    ) {}
-
     /**
      * Register a new Tenant with default settings, create the owner User,
-     * seed default workflow/stages/statuses, optionally tokenize card via Bold, and link the owner.
+     * seed default workflow/stages/statuses, and link the owner.
      *
      * @param array{
      *     owner_name: string,
@@ -27,35 +22,14 @@ class RegisterTenantAction
      *     email: string,
      *     password: string,
      *     plan?: string|null,
-     *     with_card?: bool|string|null,
-     *     card_number?: string|null,
-     *     cardholder_name?: string|null,
-     *     expiration_month?: string|null,
-     *     expiration_year?: string|null,
-     *     cvv?: string|null,
-     *     payment_method_type?: string|null
+     *     plan_type?: string|null,
+     *     billing_cycle?: string|null
      * } $data
      * @return array{0: User, 1: Tenant}
      */
     public function execute(array $data): array
     {
-        $tokenized = null;
-        $hasCard = !empty($data['with_card']) || !empty($data['card_number']);
-
-        if ($hasCard && !empty($data['card_number'])) {
-            $validatedCard = $this->boldService->validateCard([
-                'card_number' => (string) $data['card_number'],
-                'cardholder_name' => (string) ($data['cardholder_name'] ?? $data['owner_name']),
-                'expiration_month' => (string) ($data['expiration_month'] ?? ''),
-                'expiration_year' => (string) ($data['expiration_year'] ?? ''),
-                'cvv' => (string) ($data['cvv'] ?? ''),
-                'payment_method_type' => (string) ($data['payment_method_type'] ?? ''),
-            ]);
-
-            $tokenized = $this->boldService->tokenizeCard($validatedCard);
-        }
-
-        return DB::transaction(function () use ($data, $tokenized): array {
+        return DB::transaction(function () use ($data): array {
             $rawPlan = $data['plan_type'] ?? $data['plan'] ?? 'basic';
             $planType = $rawPlan === 'pro' ? 'pro' : 'basic';
             $billingCycle = ($data['billing_cycle'] ?? 'monthly') === 'annual' ? 'annual' : 'monthly';
@@ -100,10 +74,7 @@ class RegisterTenantAction
                 'extra_worker_seats' => 0,
                 'extra_workflows' => 0,
                 'paid_seats' => $isPro ? 4 : 1,
-                'payment_method_token' => $tokenized['payment_method_token'] ?? null,
-                'bold_customer_id' => $tokenized['bold_customer_id'] ?? null,
-                'card_brand' => $tokenized['card_brand'] ?? null,
-                'card_last_four' => $tokenized['card_last_four'] ?? null,
+                'payment_gateway' => 'wompi',
             ]);
 
             // Inicializar estados Kanban, Flujo de producción y Unidades de medida

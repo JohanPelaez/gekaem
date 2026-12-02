@@ -31,11 +31,13 @@ class EnsureSubscriptionActive
             return $next($request);
         }
 
-        // Rutas excluidas de bloqueo (Facturación, actualización de tarjeta y cierre de sesión)
+        // Rutas excluidas de bloqueo (Facturación, Wompi, actualización de tarjeta y cierre de sesión)
         if (
             $request->routeIs('settings.billing*') ||
+            $request->routeIs('billing.*') ||
             $request->routeIs('logout') ||
             $request->is('settings/billing*') ||
+            $request->is('billing/*') ||
             $request->is('logout')
         ) {
             return $next($request);

@@ -4,6 +4,11 @@
     import AppLayout from '../../Layouts/AppLayout.svelte';
     import AddonPurchaseModal from '../../Components/AddonPurchaseModal.svelte';
     import { csrfFetch } from '../../Utils/csrfFetch.js';
+    import {
+        fetchWompiAcceptance,
+        tokenizeCardWithWompi,
+        pollBillingTransaction,
+    } from '../../Utils/wompiClient.js';
 
     let {
         tenant = {},
@@ -14,9 +19,32 @@
         errors = {},
     } = $props();
 
-    // Modal para registrar o actualizar tarjeta de crédito/débito
+    // Modal para registrar o actualizar tarjeta de crédito/débito con Wompi
     let showCardModal = $state(false);
     let isSubmitting = $state(false);
+    let submitStageText = $state('');
+    let cardError = $state('');
+    let cardSuccessToast = $state('');
+
+    // Tokens y enlaces legales de Wompi
+    let loadingAcceptance = $state(false);
+    let acceptanceError = $state('');
+    let wompiAcceptance = $state({
+        public_key: '',
+        base_url: '',
+        acceptance_token: '',
+        acceptance_permalink: '',
+        personal_auth_token: '',
+        personal_auth_permalink: '',
+    });
+    let acceptedTerms = $state(false);
+    let acceptedPersonalData = $state(false);
+
+    // Determinar si el taller está bloqueado / vencido y requiere cobro inmediato
+    let isWorkshopDisabled = $derived(
+        ['past_due', 'expired', 'canceled', 'unpaid'].includes(tenant?.subscription_status) ||
+        (Boolean(isTrialExpired) && tenant?.subscription_status !== 'active')
+    );
 
     // Estado del selector de Plan y Ciclo
     let selectedPlan = $state('basic');
@@ -273,67 +301,183 @@
         }
     }
 
-    let form = $state({
+    let cardForm = $state({
         card_number: '',
         cardholder_name: '',
         expiration_month: '',
         expiration_year: '',
-        cvv: '',
-        buy_addon: '',
+        cvc: '',
     });
 
     // Detectar marca en tiempo real al escribir
     let detectedBrand = $derived.by(() => {
-        const num = form.card_number.replace(/\D/g, '');
+        const num = cardForm.card_number.replace(/\D/g, '');
         if (/^4/.test(num)) return 'Visa';
         if (/^(5[1-5]|2[2-7])/.test(num)) return 'Mastercard';
         if (/^3[47]/.test(num)) return 'Amex';
-        if (/^3(?:0[0-5]|[68])/.test(num)) return 'Diners';
         return null;
     });
+
+    let canSubmitCard = $derived(
+        !isSubmitting &&
+        !loadingAcceptance &&
+        !acceptanceError &&
+        Boolean(wompiAcceptance.public_key) &&
+        Boolean(wompiAcceptance.acceptance_token) &&
+        Boolean(wompiAcceptance.personal_auth_token) &&
+        acceptedTerms &&
+        acceptedPersonalData
+    );
 
     function formatCardNumber(e) {
         let value = e.target.value.replace(/\D/g, '').substring(0, 19);
         let formatted = value.match(/.{1,4}/g)?.join(' ') ?? value;
-        form.card_number = formatted;
+        cardForm.card_number = formatted;
+    }
+
+    async function loadWompiAcceptance() {
+        loadingAcceptance = true;
+        acceptanceError = '';
+        try {
+            const data = await fetchWompiAcceptance();
+            wompiAcceptance = data;
+        } catch (err) {
+            acceptanceError = err?.message || 'No fue posible conectar con Wompi. Intenta nuevamente.';
+        } finally {
+            loadingAcceptance = false;
+        }
     }
 
     function openModal() {
-        form.card_number = '';
-        form.cardholder_name = '';
-        form.expiration_month = '';
-        form.expiration_year = '';
-        form.cvv = '';
-        form.buy_addon = requestedAddon ?? '';
+        cardForm.card_number = '';
+        cardForm.cardholder_name = '';
+        cardForm.expiration_month = '';
+        cardForm.expiration_year = '';
+        cardForm.cvc = '';
+        cardError = '';
+        submitStageText = '';
+        acceptedTerms = false;
+        acceptedPersonalData = false;
         showCardModal = true;
+        loadWompiAcceptance();
     }
 
     function closeModal() {
+        if (isSubmitting) return;
         showCardModal = false;
+        cardError = '';
+        submitStageText = '';
     }
 
-    function submitCard(e) {
+    async function handleSaveCard(e) {
         e.preventDefault();
-        isSubmitting = true;
-        form.buy_addon = requestedAddon ?? '';
+        if (!canSubmitCard) return;
 
-        router.post('/settings/billing/payment-method', form, {
-            preserveScroll: true,
-            onStart: () => {
-                isSubmitting = true;
-            },
-            onFinish: () => {
-                isSubmitting = false;
-            },
-            onSuccess: () => {
+        cardError = '';
+        isSubmitting = true;
+        const wasBlocked = isWorkshopDisabled;
+
+        try {
+            // Paso 1: Tokenizar tarjeta directamente con el API de Wompi (PCI-DSS)
+            submitStageText = 'Tokenizando tarjeta de forma segura con Wompi...';
+            const tokenized = await tokenizeCardWithWompi({
+                baseUrl: wompiAcceptance.base_url,
+                publicKey: wompiAcceptance.public_key,
+                number: cardForm.card_number,
+                cvc: cardForm.cvc,
+                expMonth: cardForm.expiration_month,
+                expYear: cardForm.expiration_year,
+                cardHolder: cardForm.cardholder_name,
+            });
+
+            // Paso 2: Registrar payment source en el backend (solo token + metadatos seguros)
+            submitStageText = wasBlocked
+                ? 'Registrando tarjeta y procesando reactivación...'
+                : 'Guardando método de pago en Wompi...';
+
+            const res = await csrfFetch('/billing/payment-method', {
+                method: 'POST',
+                body: JSON.stringify({
+                    card_token: tokenized.card_token,
+                    acceptance_token: wompiAcceptance.acceptance_token,
+                    accept_personal_auth: wompiAcceptance.personal_auth_token,
+                    card_brand: tokenized.card_brand,
+                    card_last_four: tokenized.card_last_four,
+                    card_exp_month: tokenized.card_exp_month,
+                    card_exp_year: tokenized.card_exp_year,
+                }),
+            });
+
+            const data = await res.json().catch(() => ({}));
+
+            if (!res.ok || data?.success === false) {
+                if (data?.errors && typeof data.errors === 'object') {
+                    const firstErr = Object.values(data.errors)[0];
+                    cardError = Array.isArray(firstErr) ? firstErr[0] : String(firstErr);
+                } else {
+                    cardError = data?.message || 'No fue posible registrar la tarjeta en Wompi. Intenta nuevamente.';
+                }
+                return;
+            }
+
+            // Paso 3: Si se realizó un cobro inmediato y quedó PENDING, hacer polling en vivo
+            if (data.charged_now === true) {
+                if (data.status === 'PENDING' && data.transaction_id) {
+                    submitStageText = 'Confirmando cobro con Wompi...';
+                    const pollResult = await pollBillingTransaction(data.transaction_id);
+
+                    if (pollResult.status === 'APPROVED') {
+                        showCardModal = false;
+                        cardSuccessToast = pollResult.message || '¡Suscripción reactivada y tarjeta guardada con éxito!';
+                        if (wasBlocked) {
+                            router.visit('/dashboard');
+                        } else {
+                            router.reload({ preserveScroll: true });
+                        }
+                        return;
+                    }
+
+                    if (pollResult.status === 'DECLINED' || pollResult.status === 'ERROR' || pollResult.status === 'VOIDED') {
+                        cardError = pollResult.status_message || pollResult.message || 'El pago fue rechazado por Wompi. Intenta con otra tarjeta.';
+                        return;
+                    }
+
+                    // Aún PENDING tras agotar intentos
+                    showCardModal = false;
+                    cardSuccessToast = pollResult.message || 'Tu tarjeta fue guardada y el pago sigue en verificación con Wompi.';
+                    router.reload({ preserveScroll: true });
+                    return;
+                }
+
+                if (data.status === 'DECLINED' || data.status === 'ERROR' || data.status === 'VOIDED') {
+                    cardError = data.message || 'El cobro fue rechazado por Wompi. Intenta con otra tarjeta.';
+                    return;
+                }
+
+                // APPROVED directo
                 showCardModal = false;
-                form.card_number = '';
-                form.cardholder_name = '';
-                form.expiration_month = '';
-                form.expiration_year = '';
-                form.cvv = '';
-            },
-        });
+                cardSuccessToast = data.message || '¡Suscripción reactivada y tarjeta guardada con éxito!';
+                if (wasBlocked) {
+                    router.visit('/dashboard');
+                } else {
+                    router.reload({ preserveScroll: true });
+                }
+                return;
+            }
+
+            // Tarjeta guardada sin cobro inmediato (prueba vigente o cambio de tarjeta en plan activo)
+            showCardModal = false;
+            cardSuccessToast = data.message || 'Tarjeta registrada correctamente con Wompi.';
+            router.reload({ preserveScroll: true });
+            setTimeout(() => {
+                cardSuccessToast = '';
+            }, 8000);
+        } catch (err) {
+            cardError = err?.message || 'Error al procesar la tarjeta con Wompi. Intenta nuevamente.';
+        } finally {
+            isSubmitting = false;
+            submitStageText = '';
+        }
     }
 
     function formatCurrency(amount) {
@@ -351,7 +495,7 @@
 </script>
 
 <svelte:head>
-    <title>Suscripción y Pagos · Bold · gipPyme</title>
+    <title>Suscripción y Pagos · Wompi · gipPyme</title>
 </svelte:head>
 
 <AppLayout title="Suscripción y Pagos">
@@ -360,10 +504,10 @@
         <!-- ENCABEZADO Y TABS DE AJUSTES -->
         <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
             <div>
-                <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2">
+                <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
                     <span>💳 Suscripción y Facturación</span>
-                    <span class="px-2 py-0.5 text-[10px] font-black uppercase rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
-                        Bold Pasarela
+                    <span class="px-2.5 py-0.5 text-[10px] font-black uppercase rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
+                        Pagos seguros con Wompi (PCI-DSS)
                     </span>
                 </h1>
                 <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
@@ -417,7 +561,7 @@
                                 Registra tu tarjeta para completar la compra de "{requestedAddonName}"
                             </h2>
                             <p class="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
-                                Apenas registres tu tarjeta de crédito o débito en Bold podrás adquirir el adicional de <strong>{requestedAddonName}</strong> al instante.
+                                Apenas registres tu tarjeta de crédito o débito en Wompi podrás adquirir el adicional de <strong>{requestedAddonName}</strong> al instante.
                             </p>
                         </div>
                     </div>
@@ -454,6 +598,12 @@
         {/if}
 
         <!-- TOASTS DE ÉXITO -->
+        {#if cardSuccessToast}
+            <div class="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
+                ✓ {cardSuccessToast}
+            </div>
+        {/if}
+
         {#if addonSuccessToast}
             <div class="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
                 ✓ {addonSuccessToast}
@@ -633,7 +783,7 @@
                         {:else if tenant.trial_ends_at}
                             Fin de prueba gratis: <strong class="text-slate-800 dark:text-slate-200">{tenant.trial_ends_at}</strong>
                         {:else}
-                            Facturación recurrente automática con Bold
+                            Facturación recurrente automática con Wompi
                         {/if}
                     </p>
                 </div>
@@ -940,17 +1090,17 @@
         </div>
 
         <!-- ========================================================================= -->
-        <!-- SECCIÓN 4: MÉTODO DE PAGO RECURRENTE (BOLD API)                           -->
+        <!-- SECCIÓN 4: MÉTODO DE PAGO RECURRENTE (WOMPI PCI-DSS)                      -->
         <!-- ========================================================================= -->
         <div class="w-full max-w-2xl mx-auto">
             <div class="p-6 sm:p-8 rounded-2xl bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] shadow-sm space-y-6">
                 <div>
-                    <div class="flex items-center justify-between">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
                         <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                             Método Principal Automático
                         </span>
-                        <span class="text-xs font-extrabold text-[#06B6D4] flex items-center gap-1">
-                            <span>⚡</span> Bold Tokenized API
+                        <span class="text-xs font-extrabold text-[#0891B2] dark:text-[#06B6D4] flex items-center gap-1">
+                            <span>🔒</span> Pagos seguros con Wompi (PCI-DSS)
                         </span>
                     </div>
 
@@ -965,12 +1115,12 @@
                         <div class="mt-5 p-5 rounded-xl bg-gradient-to-br from-slate-900 to-[#121927] border border-slate-700 text-white relative overflow-hidden shadow-lg">
                             <div class="absolute -right-6 -bottom-6 w-32 h-32 bg-[#4F46E5]/20 rounded-full blur-xl pointer-events-none"></div>
 
-                            <div class="flex items-center justify-between mb-6">
-                                <span class="text-xs font-bold uppercase tracking-wider text-slate-300">
-                                    {tenant.card_brand ?? 'Tarjeta'}
+                            <div class="flex items-center justify-between gap-2 flex-wrap mb-6">
+                                <span class="text-xs font-extrabold uppercase tracking-wider text-slate-200">
+                                    {(tenant.card_brand ?? 'TARJETA').toUpperCase()}
                                 </span>
-                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                                    ✓ Activa para Recurrencia
+                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                                    ✓ Cobro Recurrente Activo (Wompi)
                                 </span>
                             </div>
 
@@ -978,10 +1128,19 @@
                                 •••• •••• •••• {tenant.card_last_four ?? '••••'}
                             </div>
 
-                            <div class="text-[11px] text-slate-400 flex items-center justify-between pt-2 border-t border-slate-800">
-                                <span>Cobros Recurrentes {isTenantAnnual ? 'Anuales' : 'Mensuales'}</span>
+                            <div class="text-[11px] text-slate-300 flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-slate-800">
+                                <div class="flex items-center gap-3">
+                                    {#if tenant.card_exp_month && tenant.card_exp_year}
+                                        <span class="font-mono font-semibold text-slate-200">
+                                            Vence: {tenant.card_exp_month}/{tenant.card_exp_year}
+                                        </span>
+                                    {/if}
+                                    <span class="text-slate-400">
+                                        Ciclo {isTenantAnnual ? 'Anual' : 'Mensual'}
+                                    </span>
+                                </div>
                                 <span class="text-emerald-400 font-bold flex items-center gap-1">
-                                    <span>🔒</span> Protegido por Bold
+                                    <span>🔒</span> Protegido por Wompi
                                 </span>
                             </div>
                         </div>
@@ -992,7 +1151,7 @@
                                 Ninguna tarjeta registrada para cobro automático
                             </h4>
                             <p class="text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto leading-relaxed">
-                                Registra tu tarjeta Visa, Mastercard, Amex o Diners. No se te cobra nada hoy si estás en periodo de prueba.
+                                Registra tu tarjeta Visa, Mastercard o Amex con Wompi. No se te cobra nada hoy si estás en periodo de prueba.
                             </p>
                         </div>
                     {/if}
@@ -1005,10 +1164,10 @@
                         class="w-full py-3.5 px-5 rounded-xl font-bold text-sm text-white bg-gradient-to-r from-[#4F46E5] to-[#4338CA] hover:from-[#4338CA] hover:to-[#3730A3] shadow-md shadow-[#4F46E5]/20 hover:shadow-[#4F46E5]/30 transition-all flex items-center justify-center gap-2 cursor-pointer"
                     >
                         <span>💳</span>
-                        <span>{tenant.has_payment_method ? 'Actualizar Tarjeta / Método de Pago' : 'Registrar Tarjeta de Crédito o Débito'}</span>
+                        <span>{tenant.has_payment_method ? 'Cambiar Tarjeta' : 'Registrar Tarjeta con Wompi'}</span>
                     </button>
                     <p class="text-[11px] text-center text-slate-500 dark:text-slate-400 mt-2.5">
-                        Tokenización segura y encriptada mediante la pasarela en línea de Bold.
+                        Tokenización directa PCI-DSS en Wompi. Los datos completos de tu tarjeta nunca pasan por nuestros servidores.
                     </p>
                 </div>
             </div>
@@ -1024,7 +1183,7 @@
                         Historial de Facturación y Cobros Recurrentes
                     </h2>
                     <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                        Registro de cobros procesados a través de Bold.
+                        Registro de cobros procesados a través de Wompi.
                     </p>
                 </div>
             </div>
@@ -1074,7 +1233,11 @@
                                         {formatCurrency(item.amount)}
                                     </td>
                                     <td class="py-3.5 px-4">
-                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30">
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold border {item.status === 'Pagado'
+                                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30'
+                                            : item.status === 'Pendiente'
+                                                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                                                : 'bg-rose-500/15 text-rose-700 dark:text-rose-400 border-rose-500/30'}">
                                             {item.status}
                                         </span>
                                     </td>
@@ -1100,67 +1263,93 @@
     />
 
     <!-- ========================================================================= -->
-    <!-- MODAL DE TOKENIZACIÓN DE TARJETA CON BOLD                                 -->
+    <!-- MODAL DE TOKENIZACIÓN DIRECTA DE TARJETA CON WOMPI (PCI-DSS)              -->
     <!-- ========================================================================= -->
     {#if showCardModal}
-        <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm">
-            <div class="w-full max-w-lg bg-[#0E1524] border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden text-slate-100">
+        <div
+            class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="wompi-card-modal-title"
+        >
+            <div class="w-full max-w-lg bg-white dark:bg-[#0E1524] border border-slate-200 dark:border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100 max-h-[92vh] overflow-y-auto">
 
                 <!-- Encabezado Modal -->
-                <div class="p-5 border-b border-slate-800 flex items-center justify-between">
+                <div class="p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
                     <div>
-                        <h3 class="text-base font-extrabold text-white flex items-center gap-2">
-                            <span>💳 Actualizar Tarjeta / Método de Pago</span>
+                        <h3 id="wompi-card-modal-title" class="text-base font-extrabold text-slate-900 dark:text-white flex items-center gap-2">
+                            <span>💳 {tenant.has_payment_method ? 'Cambiar Tarjeta con Wompi' : 'Registrar Tarjeta con Wompi'}</span>
                         </h3>
-                        <p class="text-xs text-slate-400 mt-0.5">
-                            Pasarela de pagos en línea Bold para suscripción recurrente.
+                        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                            Pagos seguros con Wompi (PCI-DSS) para suscripción recurrente.
                         </p>
                     </div>
 
                     <button
                         type="button"
                         onclick={closeModal}
-                        class="w-8 h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white flex items-center justify-center text-sm transition-colors cursor-pointer"
+                        disabled={isSubmitting}
+                        aria-label="Cerrar ventana"
+                        class="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white flex items-center justify-center text-sm transition-colors cursor-pointer disabled:opacity-50"
                     >
                         ✕
                     </button>
                 </div>
 
                 <!-- Formulario -->
-                <form onsubmit={submitCard} class="p-5 space-y-4">
+                <form onsubmit={handleSaveCard} class="p-5 space-y-4">
 
-                    <!-- Aviso de Cobro -->
-                    <div class="p-3.5 rounded-xl bg-[#4F46E5]/15 border border-[#4F46E5]/30 flex items-start gap-2.5">
-                        <span class="text-base shrink-0">🛡️</span>
-                        <div class="text-xs text-slate-300 leading-relaxed">
-                            <strong class="text-white">Garantía de Suscripción:</strong>
-                            {#if !isTrialExpired}
-                                No se realizará ningún cobro hoy mientras continúe tu periodo de 15 días gratis.
-                            {:else}
-                                Tu tarjeta será habilitada para el cobro {isTenantAnnual ? 'anual (20% OFF)' : 'mensual'} del {tenant.plan_name ?? 'Plan Básico'}.
-                            {/if}
+                    <!-- Aviso Dinámico según Estado del Taller -->
+                    {#if isWorkshopDisabled}
+                        <div class="p-3.5 rounded-xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/40 flex items-start gap-2.5">
+                            <span class="text-base shrink-0">⚡</span>
+                            <div class="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                                <strong class="font-extrabold">Reactivación Inmediata:</strong>
+                                Al guardar tu tarjeta se procesará de inmediato el cobro de tu suscripción
+                                (<strong class="font-mono">{formatCurrency(tenant.subscription_total ?? tenant.plan_price)} COP</strong>)
+                                para reactivar tu taller y activar el débito recurrente.
+                            </div>
                         </div>
-                    </div>
+                    {:else}
+                        <div class="p-3.5 rounded-xl bg-[#4F46E5]/10 dark:bg-[#4F46E5]/15 border border-[#4F46E5]/30 flex items-start gap-2.5">
+                            <span class="text-base shrink-0">🛡️</span>
+                            <div class="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                                <strong class="text-slate-900 dark:text-white">Garantía de Suscripción:</strong>
+                                {#if tenant.subscription_status === 'active'}
+                                    No se realizará ningún cobro hoy al actualizar tu tarjeta; el débito automático continuará al renovar tu periodo.
+                                {:else}
+                                    No se realizará ningún cobro hoy mientras continúe tu periodo de 15 días gratis.
+                                {/if}
+                            </div>
+                        </div>
+                    {/if}
+
+                    <!-- Alerta Roja de Error de Tokenización / Cobro -->
+                    {#if cardError}
+                        <div class="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-start gap-2">
+                            <span class="shrink-0">⚠️</span>
+                            <span>{cardError}</span>
+                        </div>
+                    {/if}
 
                     <!-- Marcas autorizadas recurrentes -->
-                    <div class="flex items-center justify-between text-[11px] text-slate-400">
-                        <span>Marcas habilitadas para pagos recurrentes:</span>
+                    <div class="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>Franquicias habilitadas en Wompi:</span>
                         <div class="flex items-center gap-1 font-bold">
-                            <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">Visa</span>
-                            <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">Mastercard</span>
-                            <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">Amex</span>
-                            <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">Diners</span>
+                            <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">Visa</span>
+                            <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">Mastercard</span>
+                            <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200">Amex</span>
                         </div>
                     </div>
 
-                    <!-- Número de Tarjeta y Brand -->
+                    <!-- Número de Tarjeta y Franquicia Detectada -->
                     <div>
                         <div class="flex items-center justify-between mb-1.5">
-                            <label for="modal_card_number" class="text-xs font-bold text-slate-200">
+                            <label for="modal_card_number" class="text-xs font-bold text-slate-700 dark:text-slate-200">
                                 Número de Tarjeta (Crédito o Débito) <span class="text-rose-500">*</span>
                             </label>
                             {#if detectedBrand}
-                                <span class="text-[11px] font-extrabold text-[#06B6D4] flex items-center gap-1">
+                                <span class="text-[11px] font-extrabold text-[#0891B2] dark:text-[#06B6D4] flex items-center gap-1">
                                     <span>💳</span> {detectedBrand}
                                 </span>
                             {/if}
@@ -1169,127 +1358,175 @@
                             id="modal_card_number"
                             type="text"
                             inputmode="numeric"
+                            autocomplete="cc-number"
                             maxlength="23"
-                            value={form.card_number}
+                            value={cardForm.card_number}
                             oninput={formatCardNumber}
+                            disabled={isSubmitting}
                             placeholder="4000 1234 5678 9010"
                             required
-                            class="w-full bg-[#0B0F17] border border-slate-700 rounded-xl px-4 py-3 text-sm text-white font-mono placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
+                            class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-300 dark:border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white font-mono placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
                         />
-                        {#if errors.card_number}
-                            <p class="text-[11px] text-rose-400 font-semibold mt-1.5 flex items-center gap-1">
-                                <span>⚠️</span> {errors.card_number}
-                            </p>
-                        {/if}
                     </div>
 
                     <!-- Nombre del Titular -->
                     <div>
-                        <label for="modal_cardholder_name" class="block text-xs font-bold text-slate-200 mb-1.5">
+                        <label for="modal_cardholder_name" class="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                             Nombre del Titular (Como figura en la tarjeta) <span class="text-rose-500">*</span>
                         </label>
                         <input
                             id="modal_cardholder_name"
                             type="text"
-                            bind:value={form.cardholder_name}
+                            autocomplete="cc-name"
+                            bind:value={cardForm.cardholder_name}
+                            disabled={isSubmitting}
                             placeholder="ej. CARLOS MENDOZA"
                             required
-                            class="w-full bg-[#0B0F17] border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
+                            class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-300 dark:border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-900 dark:text-white placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
                         />
-                        {#if errors.cardholder_name}
-                            <p class="text-[11px] text-rose-400 font-semibold mt-1.5 flex items-center gap-1">
-                                <span>⚠️</span> {errors.cardholder_name}
-                            </p>
-                        {/if}
                     </div>
 
-                    <!-- Expiración y CVV -->
+                    <!-- Expiración y CVC -->
                     <div class="grid grid-cols-3 gap-3">
                         <div>
-                            <label for="modal_exp_month" class="block text-xs font-bold text-slate-200 mb-1.5">
+                            <label for="modal_exp_month" class="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1.5">
                                 Mes (MM) <span class="text-rose-500">*</span>
                             </label>
                             <input
                                 id="modal_exp_month"
                                 type="text"
                                 inputmode="numeric"
+                                autocomplete="cc-exp-month"
                                 maxlength="2"
-                                bind:value={form.expiration_month}
+                                bind:value={cardForm.expiration_month}
+                                disabled={isSubmitting}
                                 placeholder="12"
                                 required
-                                class="w-full bg-[#0B0F17] border border-slate-700 rounded-xl px-3 py-3 text-sm text-center text-white font-mono placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
+                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-3 text-sm text-center text-slate-900 dark:text-white font-mono placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
                             />
-                            {#if errors.expiration_month}
-                                <p class="text-[10px] text-rose-400 font-semibold mt-1">
-                                    {errors.expiration_month}
-                                </p>
-                            {/if}
                         </div>
 
                         <div>
-                            <label for="modal_exp_year" class="block text-xs font-bold text-slate-200 mb-1.5">
-                                Año (AAAA) <span class="text-rose-500">*</span>
+                            <label for="modal_exp_year" class="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1.5">
+                                Año (AA o AAAA) <span class="text-rose-500">*</span>
                             </label>
                             <input
                                 id="modal_exp_year"
                                 type="text"
                                 inputmode="numeric"
+                                autocomplete="cc-exp-year"
                                 maxlength="4"
-                                bind:value={form.expiration_year}
+                                bind:value={cardForm.expiration_year}
+                                disabled={isSubmitting}
                                 placeholder="2028"
                                 required
-                                class="w-full bg-[#0B0F17] border border-slate-700 rounded-xl px-3 py-3 text-sm text-center text-white font-mono placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
+                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-3 text-sm text-center text-slate-900 dark:text-white font-mono placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
                             />
-                            {#if errors.expiration_year}
-                                <p class="text-[10px] text-rose-400 font-semibold mt-1">
-                                    {errors.expiration_year}
-                                </p>
-                            {/if}
                         </div>
 
                         <div>
-                            <label for="modal_cvv" class="block text-xs font-bold text-slate-200 mb-1.5">
-                                CVV <span class="text-rose-500">*</span>
+                            <label for="modal_cvc" class="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1.5">
+                                CVC <span class="text-rose-500">*</span>
                             </label>
                             <input
-                                id="modal_cvv"
+                                id="modal_cvc"
                                 type="password"
                                 inputmode="numeric"
+                                autocomplete="cc-csc"
                                 maxlength="4"
-                                bind:value={form.cvv}
+                                bind:value={cardForm.cvc}
+                                disabled={isSubmitting}
                                 placeholder="•••"
                                 required
-                                class="w-full bg-[#0B0F17] border border-slate-700 rounded-xl px-3 py-3 text-sm text-center text-white font-mono placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
+                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-300 dark:border-slate-700 rounded-xl px-3 py-3 text-sm text-center text-slate-900 dark:text-white font-mono placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
                             />
-                            {#if errors.cvv}
-                                <p class="text-[10px] text-rose-400 font-semibold mt-1">
-                                    {errors.cvv}
-                                </p>
-                            {/if}
                         </div>
                     </div>
 
+                    <!-- Checkboxes Legales Obligatorios de Wompi -->
+                    <div class="p-3.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-800 space-y-2.5">
+                        {#if loadingAcceptance}
+                            <div class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                                <span class="animate-spin">⏳</span>
+                                <span>Cargando términos legales oficiales de Wompi...</span>
+                            </div>
+                        {:else if acceptanceError}
+                            <div class="flex items-center justify-between gap-2 text-xs text-rose-600 dark:text-rose-400">
+                                <span>⚠️ {acceptanceError}</span>
+                                <button
+                                    type="button"
+                                    onclick={loadWompiAcceptance}
+                                    class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 font-bold cursor-pointer shrink-0"
+                                >
+                                    Reintentar
+                                </button>
+                            </div>
+                        {:else}
+                            <label for="wompi_accept_terms" class="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                                <input
+                                    id="wompi_accept_terms"
+                                    type="checkbox"
+                                    bind:checked={acceptedTerms}
+                                    disabled={isSubmitting}
+                                    class="mt-0.5 rounded border-slate-300 dark:border-slate-600 text-[#4F46E5] focus:ring-[#4F46E5]"
+                                />
+                                <span class="leading-relaxed">
+                                    Acepto haber leído los
+                                    <a
+                                        href={wompiAcceptance.acceptance_permalink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        class="text-[#4F46E5] dark:text-indigo-400 underline font-semibold hover:text-[#4338CA]"
+                                    >
+                                        Términos y Condiciones de Uso de Wompi
+                                    </a>.
+                                </span>
+                            </label>
+
+                            <label for="wompi_accept_personal" class="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                                <input
+                                    id="wompi_accept_personal"
+                                    type="checkbox"
+                                    bind:checked={acceptedPersonalData}
+                                    disabled={isSubmitting}
+                                    class="mt-0.5 rounded border-slate-300 dark:border-slate-600 text-[#4F46E5] focus:ring-[#4F46E5]"
+                                />
+                                <span class="leading-relaxed">
+                                    Acepto la
+                                    <a
+                                        href={wompiAcceptance.personal_auth_permalink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        class="text-[#4F46E5] dark:text-indigo-400 underline font-semibold hover:text-[#4338CA]"
+                                    >
+                                        Autorización para el Tratamiento de Datos Personales
+                                    </a>.
+                                </span>
+                            </label>
+                        {/if}
+                    </div>
+
                     <!-- Botones de Acción -->
-                    <div class="pt-3 flex items-center justify-end gap-3 border-t border-slate-800">
+                    <div class="pt-3 flex items-center justify-end gap-3 border-t border-slate-200 dark:border-slate-800">
                         <button
                             type="button"
                             onclick={closeModal}
                             disabled={isSubmitting}
-                            class="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+                            class="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer disabled:opacity-50"
                         >
                             Cancelar
                         </button>
 
                         <button
                             type="submit"
-                            disabled={isSubmitting}
-                            class="px-5 py-2.5 rounded-xl font-bold text-xs text-white bg-gradient-to-r from-[#4F46E5] to-[#06B6D4] hover:from-[#4338CA] hover:to-[#0891B2] shadow-lg shadow-[#4F46E5]/25 transition-all active:scale-95 disabled:opacity-50 cursor-pointer flex items-center gap-2"
+                            disabled={!canSubmitCard}
+                            class="px-5 py-2.5 rounded-xl font-bold text-xs text-white bg-gradient-to-r from-[#4F46E5] to-[#06B6D4] hover:from-[#4338CA] hover:to-[#0891B2] shadow-lg shadow-[#4F46E5]/25 transition-all active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer flex items-center gap-2"
                         >
                             {#if isSubmitting}
                                 <span class="animate-spin">⏳</span>
-                                <span>Tokenizando con Bold...</span>
+                                <span>{submitStageText || 'Procesando con Wompi...'}</span>
                             {:else}
-                                <span>Guardar Tarjeta y Habilitar Taller</span>
+                                <span>{isWorkshopDisabled ? 'Guardar Tarjeta y Reactivar Taller' : 'Guardar Tarjeta en Wompi'}</span>
                                 <span>→</span>
                             {/if}
                         </button>

@@ -6,19 +6,14 @@ namespace App\Actions\Team;
 
 use App\Models\Tenant;
 use App\Models\User;
-use App\Services\Bold\BoldPaymentService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\ValidationException;
 
 class AddTeamMemberAction
 {
-    public function __construct(
-        protected BoldPaymentService $boldService
-    ) {}
-
     /**
-     * Add a team member applying trial limits, paid seats rules, and Bold extra seat charges.
+     * Add a team member applying plan seat quotas.
      *
      * @param array{
      *     name: string,

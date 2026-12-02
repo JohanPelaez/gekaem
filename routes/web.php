@@ -6,6 +6,7 @@ use App\Http\Controllers\Admin\AdminManagementController;
 use App\Http\Controllers\Auth\PasswordResetController;
 use App\Http\Controllers\Auth\RegisteredUserController;
 use App\Http\Controllers\AuthController;
+use App\Http\Controllers\BillingController;
 use App\Http\Controllers\CustomerController;
 use App\Http\Controllers\KanbanController;
 use App\Http\Controllers\OrderController;
@@ -56,6 +57,14 @@ Route::get('/', fn () => Inertia::render('Welcome', [
     'canRegister' => Route::has('register'),
     'plansCatalog' => config('plans'),
 ]))->name('home');
+
+// Webhook Público de Wompi (sin auth y sin CSRF)
+Route::post('/webhooks/wompi', [BillingController::class, 'webhook'])
+    ->name('webhooks.wompi')
+    ->withoutMiddleware([
+        \Illuminate\Foundation\Http\Middleware\ValidateCsrfToken::class,
+        \Illuminate\Foundation\Http\Middleware\VerifyCsrfToken::class,
+    ]);
 
 // Verificación ligera de sesión única activa
 Route::middleware(['auth', EnsureSingleActiveSession::class])->group(function (): void {
@@ -192,15 +201,22 @@ Route::middleware(['auth', EnsureSingleActiveSession::class, EnsureSubscriptionA
         });
 
 
-        // Módulo de Suscripción y Configuración de Pagos (Bold)
+        // Módulo de Suscripción y Configuración de Pagos (Wompi)
         Route::prefix('settings/billing')->name('settings.billing.')->group(function (): void {
             Route::get('/', [PaymentController::class, 'billing'])->name('index');
-            Route::post('/payment-method', [PaymentController::class, 'updatePaymentMethod'])->name('payment-method.update');
             Route::post('/upgrade', [PaymentController::class, 'upgradePlan'])->name('upgrade');
             Route::post('/change-plan', [PaymentController::class, 'changePlan'])->name('change-plan');
         });
         Route::get('/settings/billing', [PaymentController::class, 'billing'])->name('settings.billing');
-        Route::post('/billing/addons/purchase', [PaymentController::class, 'purchaseAddon'])->name('billing.addons.purchase');
+
+        // Endpoints API de Facturación Wompi (CEO / Super Admin)
+        Route::prefix('billing')->name('billing.')->group(function (): void {
+            Route::get('/wompi/acceptance', [BillingController::class, 'wompiAcceptance'])->name('wompi.acceptance');
+            Route::post('/payment-method', [BillingController::class, 'storePaymentMethod'])->name('payment-method.store');
+            Route::post('/addons/purchase', [BillingController::class, 'purchaseAddon'])->name('addons.purchase');
+            Route::post('/charge-now', [BillingController::class, 'chargeNow'])->name('charge-now');
+            Route::get('/transactions/{billingTransaction}/status', [BillingController::class, 'transactionStatus'])->name('transactions.status');
+        });
 
         // Papelera de Reciclaje (Exclusivo CEO / Super Admin)
         Route::prefix('trash')->name('trash.')->group(function (): void {
