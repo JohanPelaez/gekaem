@@ -159,6 +159,12 @@
     let isEditingOrder = $state(false);
     let editingOrder = $state(null);
 
+    $effect(() => {
+        if (generalViewMode !== 'kanban' || activeOrderId !== null) {
+            isStatusModalOpen = false;
+        }
+    });
+
     // Modal de Detalle Completo de Pedido (reactivo por ID contra localOrders)
     let isDetailModalOpen = $state(false);
     let selectedDetailOrderId = $state(null);
@@ -630,6 +636,9 @@
 
     function setGeneralViewMode(mode) {
         generalViewMode = mode;
+        if (mode !== 'kanban') {
+            isStatusModalOpen = false;
+        }
         if (mode === 'kanban') {
             filters.workflowId = '';
             filters.productTypeId = '';
@@ -685,6 +694,7 @@
 
     function openOrderBoard(orderId) {
         if (!orderId) return;
+        isStatusModalOpen = false;
         activeOrderId = Number(orderId);
         selectedOrderWorkflowId = null;
         router.visit(`/kanban?order_id=${orderId}`, {
@@ -1148,8 +1158,8 @@
         <!-- ========================================== -->
         {#if !activeOrder}
             <!-- ENCABEZADO Y CONTROLES GENERALES -->
-            <div class="flex flex-col md:flex-row md:items-center justify-between gap-2">
-                <div>
+            <div class="flex flex-wrap items-center justify-between gap-3 min-w-0">
+                <div class="min-w-0">
                     <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-slate-900 dark:text-white">
                         {generalViewMode === 'workflows' ? 'Flujo de Trabajo' : generalViewMode === 'table' ? 'Tabla de Producción' : 'Tablero de Pedidos'}
                     </h1>
@@ -1162,26 +1172,14 @@
                     </p>
                 </div>
 
-                <!-- ACCIONES DE CABECERA: BOTÓN NUEVO PEDIDO + CONFIGURACIÓN DE ESTADOS + SELECTOR DE VISTA -->
-                <div class="flex items-center gap-2 shrink-0 self-start md:self-auto flex-wrap">
-                    <!-- Botón Crear Nuevo Pedido directamente en Kanban (Solo Dueño o Admin) -->
-                    {#if isOwnerOrAdmin}
-                        <button
-                            type="button"
-                            onclick={openNewOrderModal}
-                            class="px-4 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-semibold shadow-sm transition flex items-center gap-1.5"
-                        >
-                            <span>➕</span>
-                            <span>Nuevo Pedido</span>
-                        </button>
-                    {/if}
-
-                    <!-- Botón Configuración de Estados (Visible para Dueño y Admin) -->
-                    {#if isOwnerOrAdmin}
+                <!-- ACCIONES DE CABECERA: ESTADOS DE PEDIDOS (SOLO TABLERO DE PEDIDOS) + NUEVO PEDIDO + SELECTOR DE VISTA -->
+                <div class="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+                    <!-- Botón Configuración de Estados (Exclusivo de Tablero de Pedidos para Dueño y Admin) -->
+                    {#if isOwnerOrAdmin && generalViewMode === 'kanban' && !activeOrder}
                         <button
                             type="button"
                             onclick={() => isStatusModalOpen = true}
-                            class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] text-xs font-semibold transition flex items-center gap-1.5"
+                            class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] text-xs sm:text-sm font-semibold transition flex items-center gap-1.5 whitespace-nowrap"
                             title="Gestionar y reordenar estados de pedidos con Drag & Drop"
                         >
                             <span>⚙️</span>
@@ -1189,12 +1187,24 @@
                         </button>
                     {/if}
 
+                    <!-- Botón Crear Nuevo Pedido directamente en Kanban (Solo Dueño o Admin) -->
+                    {#if isOwnerOrAdmin}
+                        <button
+                            type="button"
+                            onclick={openNewOrderModal}
+                            class="px-3.5 py-1.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs sm:text-sm font-semibold shadow-sm transition flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                            <span>➕</span>
+                            <span>Nuevo Pedido</span>
+                        </button>
+                    {/if}
+
                     <!-- SELECTOR DE VISTA: TABLERO DE PEDIDOS / TABLERO DE TRABAJO / TABLA DE PRODUCCIÓN -->
-                    <div class="bg-slate-100 dark:bg-[#0B0F17] p-1 rounded-xl border border-slate-200 dark:border-[#26334D] flex items-center shadow-sm">
+                    <div class="bg-slate-100 dark:bg-[#0B0F17] p-1 rounded-xl border border-slate-200 dark:border-[#26334D] flex flex-wrap items-center gap-1 shadow-sm max-w-full">
                         <button
                             type="button"
                             onclick={() => setGeneralViewMode('kanban')}
-                            class="px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all {generalViewMode === 'kanban' ? 'bg-white dark:bg-[#4F46E5]/15 text-[#4F46E5] dark:text-indigo-400 font-bold shadow-sm border border-slate-200 dark:border-[#4F46E5]/30' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}"
+                            class="px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap {generalViewMode === 'kanban' ? 'bg-white dark:bg-[#4F46E5]/15 text-[#4F46E5] dark:text-indigo-400 font-bold shadow-sm border border-slate-200 dark:border-[#4F46E5]/30' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}"
                             title="Tablero de Pedidos agrupados por estados"
                         >
                             <span>🗂️</span>
@@ -1203,7 +1213,7 @@
                         <button
                             type="button"
                             onclick={() => setGeneralViewMode('workflows')}
-                            class="px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all {generalViewMode === 'workflows' ? 'bg-white dark:bg-[#4F46E5]/15 text-[#4F46E5] dark:text-indigo-400 font-bold shadow-sm border border-slate-200 dark:border-[#4F46E5]/30' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}"
+                            class="px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap {generalViewMode === 'workflows' ? 'bg-white dark:bg-[#4F46E5]/15 text-[#4F46E5] dark:text-indigo-400 font-bold shadow-sm border border-slate-200 dark:border-[#4F46E5]/30' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}"
                             title="Tablero de Trabajo por etapas con todos los productos"
                         >
                             <span>🔧</span>
@@ -1212,7 +1222,7 @@
                         <button
                             type="button"
                             onclick={() => setGeneralViewMode('table')}
-                            class="px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-all {generalViewMode === 'table' ? 'bg-white dark:bg-[#4F46E5]/15 text-[#4F46E5] dark:text-indigo-400 font-bold shadow-sm border border-slate-200 dark:border-[#4F46E5]/30' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}"
+                            class="px-2.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold flex items-center gap-1.5 transition-all whitespace-nowrap {generalViewMode === 'table' ? 'bg-white dark:bg-[#4F46E5]/15 text-[#4F46E5] dark:text-indigo-400 font-bold shadow-sm border border-slate-200 dark:border-[#4F46E5]/30' : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'}"
                             title="Listado detallado de todas las tareas de producción"
                         >
                             <span>📋</span>
@@ -1222,7 +1232,7 @@
 
                     <Link
                         href="/orders"
-                        class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#26334D] text-xs font-semibold transition"
+                        class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-300 border border-slate-200 dark:border-[#26334D] text-xs sm:text-sm font-semibold transition whitespace-nowrap"
                     >
                         Gestionar Pedidos ➔
                     </Link>
@@ -1230,18 +1240,18 @@
             </div>
 
             <!-- BARRA DE FILTROS PROGRESIVOS -->
-            <div class="bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] p-3.5 rounded-2xl space-y-2.5 shadow-sm">
+            <div class="bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] p-3.5 rounded-2xl space-y-2.5 shadow-sm min-w-0 max-w-full">
                 {#if generalViewMode === 'workflows'}
                     <!-- BARRA UNIFICADA DEL TABLERO DE TRABAJO -->
-                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5">
                         <!-- 1. Flujo de Trabajo -->
-                        <div>
+                        <div class="min-w-0">
                             <label for="wf-filter-workflow" class="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">Flujo de Trabajo</label>
                             <select
                                 id="wf-filter-workflow"
                                 bind:value={selectedWorkflowId}
                                 onchange={handleWorkflowFilterChange}
-                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs font-semibold focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
+                                class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs font-semibold focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                             >
                                 {#each workflows as wf (wf.id)}
                                     <option value={wf.id}>{wf.name}{wf.is_default ? ' (Predeterminado)' : ''}</option>
@@ -1250,7 +1260,7 @@
                         </div>
 
                         <!-- 2. Buscar -->
-                        <div>
+                        <div class="min-w-0">
                             <label for="wf-filter-search" class="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">Buscar</label>
                             <div class="relative">
                                 <input
@@ -1258,7 +1268,7 @@
                                     type="text"
                                     bind:value={workflowSearchQuery}
                                     placeholder="Producto, SKU, # o cliente..."
-                                    class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl pl-3 pr-7 py-2 text-slate-900 dark:text-slate-100 text-xs placeholder:text-slate-400 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
+                                    class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl pl-3 pr-7 py-2 text-slate-900 dark:text-slate-100 text-xs placeholder:text-slate-400 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                                 />
                                 {#if workflowSearchQuery}
                                     <button
@@ -1274,12 +1284,12 @@
                         </div>
 
                         <!-- 3. Cliente -->
-                        <div>
+                        <div class="min-w-0">
                             <label for="wf-filter-customer" class="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">Cliente</label>
                             <select
                                 id="wf-filter-customer"
                                 bind:value={selectedCustomerId}
-                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
+                                class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                             >
                                 <option value="all">Todos los Clientes</option>
                                 {#each customers as cust (cust.id)}
@@ -1289,12 +1299,12 @@
                         </div>
 
                         <!-- 4. Pedido -->
-                        <div>
+                        <div class="min-w-0">
                             <label for="wf-filter-order" class="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">Pedido</label>
                             <select
                                 id="wf-filter-order"
                                 bind:value={selectedOrderIdFilter}
-                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
+                                class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                             >
                                 <option value="all">Todos los Pedidos</option>
                                 {#each localOrders.filter((o) => o.derived_status !== 'delivered') as ord (ord.id)}
@@ -1304,12 +1314,12 @@
                         </div>
 
                         <!-- 5. Etapa del Flujo (Dinámico con currentWorkflowStages) -->
-                        <div>
+                        <div class="min-w-0">
                             <label for="wf-filter-stage" class="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">Etapa del Flujo</label>
                             <select
                                 id="wf-filter-stage"
                                 bind:value={selectedStageFilter}
-                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
+                                class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                             >
                                 <option value="all">Todas las Etapas</option>
                                 {#each currentWorkflowStages as stage (stage.id)}
@@ -1319,12 +1329,12 @@
                         </div>
 
                         <!-- 6. Fecha de Entrega -->
-                        <div>
+                        <div class="min-w-0">
                             <label for="wf-filter-date" class="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">Fecha de Entrega</label>
                             <select
                                 id="wf-filter-date"
                                 bind:value={selectedDateFilter}
-                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
+                                class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                             >
                                 <option value="all">Todas las Fechas</option>
                                 <option value="overdue">⚠️ Atrasados</option>
@@ -1335,26 +1345,26 @@
                         </div>
                     </div>
                 {:else}
-                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
                         <!-- Buscador rápido -->
-                        <div>
+                        <div class="min-w-0">
                             <label for="filter-search" class="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">Buscar Pedido o Cliente</label>
                             <input
                                 id="filter-search"
                                 type="text"
                                 bind:value={filters.search}
                                 placeholder="Ej. #104 o 'Camila'..."
-                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs placeholder:text-slate-400 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
+                                class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs placeholder:text-slate-400 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                             />
                         </div>
 
                         <!-- Selector de Cliente -->
-                        <div>
+                        <div class="min-w-0">
                             <label for="filter-cust" class="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">Cliente</label>
                             <select
                                 id="filter-cust"
                                 bind:value={filters.customerId}
-                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
+                                class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                             >
                                 <option value="">Todos los Clientes</option>
                                 {#each customers as cust (cust.id)}
@@ -1364,12 +1374,12 @@
                         </div>
 
                         <!-- Estado del Pedido (Dinámico con localStatuses) -->
-                        <div>
+                        <div class="min-w-0">
                             <label for="filter-status" class="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">Estado del Pedido</label>
                             <select
                                 id="filter-status"
                                 bind:value={filters.status}
-                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
+                                class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                             >
                                 <option value="all">Todos los Estados</option>
                                 {#each localStatuses as st (st.id)}
@@ -1379,12 +1389,12 @@
                         </div>
 
                         <!-- Fecha de Entrega -->
-                        <div>
+                        <div class="min-w-0">
                             <label for="filter-date" class="block text-[11px] font-semibold text-[#64748B] dark:text-slate-400 mb-1">Fecha de Entrega</label>
                             <select
                                 id="filter-date"
                                 bind:value={filters.dateRange}
-                                class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
+                                class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                             >
                                 <option value="all">Todas las Fechas</option>
                                 <option value="late">⚠️ Atrasados</option>
@@ -1396,13 +1406,13 @@
 
                     <!-- Nivel 2: Filtros Específicos para Tabla de Producción (Solo visible en 'table') -->
                     {#if generalViewMode === 'table'}
-                        <div class="pt-3 border-t border-slate-200 dark:border-[#26334D] flex items-center gap-3 w-full flex-wrap text-xs">
-                            <div class="flex items-center gap-2">
-                                <label for="filter-kb-workflow" class="text-[#64748B] dark:text-slate-400 font-semibold text-[11px] shrink-0">Flujo:</label>
+                        <div class="pt-2.5 border-t border-slate-200 dark:border-[#26334D] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                            <div class="min-w-0">
+                                <label for="filter-kb-workflow" class="block text-[#64748B] dark:text-slate-400 font-semibold text-[11px] mb-1">Flujo de Trabajo</label>
                                 <select
                                     id="filter-kb-workflow"
                                     bind:value={filters.workflowId}
-                                    class="bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-2.5 py-1.5 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5]"
+                                    class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                                 >
                                     <option value="">Todos los Flujos</option>
                                     {#each workflows as wf (wf.id)}
@@ -1411,12 +1421,12 @@
                                 </select>
                             </div>
 
-                            <div class="flex items-center gap-2">
-                                <label for="filter-kb-type" class="text-[#64748B] dark:text-slate-400 font-semibold text-[11px] shrink-0">Tipo:</label>
+                            <div class="min-w-0">
+                                <label for="filter-kb-type" class="block text-[#64748B] dark:text-slate-400 font-semibold text-[11px] mb-1">Tipo de Producto</label>
                                 <select
                                     id="filter-kb-type"
                                     bind:value={filters.productTypeId}
-                                    class="bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-2.5 py-1.5 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] max-w-[180px] truncate"
+                                    class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                                 >
                                     <option value="">Todos los Tipos</option>
                                     {#each productTypes as pt (pt.id)}
@@ -1425,12 +1435,12 @@
                                 </select>
                             </div>
 
-                            <div class="flex items-center gap-2">
-                                <label for="filter-kb-product" class="text-[#64748B] dark:text-slate-400 font-semibold text-[11px] shrink-0">Producto:</label>
+                            <div class="min-w-0">
+                                <label for="filter-kb-product" class="block text-[#64748B] dark:text-slate-400 font-semibold text-[11px] mb-1">Producto</label>
                                 <select
                                     id="filter-kb-product"
                                     bind:value={filters.productId}
-                                    class="bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-2.5 py-1.5 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] max-w-[200px] truncate"
+                                    class="w-full min-w-0 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl px-3 py-2 text-slate-900 dark:text-slate-100 text-xs focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/20"
                                 >
                                     <option value="">Todos los Productos</option>
                                     {#each products as prod (prod.id)}
@@ -1877,7 +1887,7 @@
         <!-- ============================================================== -->
         {:else}
             <!-- BARRA DE NAVEGACIÓN Y RETORNO -->
-            <div class="flex items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center justify-between gap-3">
                 <button
                     type="button"
                     onclick={closeOrderBoard}
