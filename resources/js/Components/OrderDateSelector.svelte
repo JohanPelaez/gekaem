@@ -11,7 +11,7 @@
         allOrdersByDate = {},
         ordersCountByDate = {},
         allScheduledOrders = [],
-        label = 'Fecha y Hora de Entrega Comprometida *',
+        label = 'Fecha y Hora de Entrega Comprometida',
         id = 'committed-delivery-picker',
         required = true,
         getDerivedStatusBadge = (s) => {
@@ -343,8 +343,8 @@
 
 <div class="space-y-2">
     <div class="flex items-center justify-between">
-        <label for={id} class="block font-semibold text-slate-700 dark:text-slate-300 text-xs">
-            {label}
+        <label for="{id}-date" class="block font-semibold text-slate-700 dark:text-slate-300 text-xs">
+            {label.replace(/\s*\*$/, '')}{#if required || label.trim().endsWith('*')} <span class="text-rose-500">*</span>{/if}
         </label>
         <button
             type="button"

@@ -521,7 +521,6 @@
 
                 <!-- SELECTOR VISUAL DE CALENDARIO -->
                 <div>
-                    <span class="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Fecha y Hora de Entrega Comprometida *</span>
                     <OrderDateSelector
                         bind:value={orderForm.committed_delivery_at}
                         {allOrdersByDate}
