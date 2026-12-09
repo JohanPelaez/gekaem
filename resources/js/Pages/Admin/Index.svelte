@@ -2,12 +2,45 @@
     import { untrack } from 'svelte';
     import { router } from '@inertiajs/svelte';
     import AppLayout from '../../Layouts/AppLayout.svelte';
+    import SuperAdminWompiTestModal from '../../Components/SuperAdminWompiTestModal.svelte';
 
     let { tenants = [], users = [], errors = {} } = $props();
 
     let showUserModal = $state(false);
+    let showWompiTestModal = $state(false);
+    let wompiTestInitialTxId = $state(null);
     let processing = $state(false);
     let switchingId = $state(null);
+
+    $effect(() => {
+        if (typeof window === 'undefined') return;
+        const params = new URLSearchParams(window.location.search);
+        const txParam = params.get('wompi_test_tx');
+        if (txParam) {
+            const parsedId = Number.parseInt(txParam, 10);
+            if (!Number.isNaN(parsedId) && parsedId > 0) {
+                untrack(() => {
+                    wompiTestInitialTxId = parsedId;
+                    showWompiTestModal = true;
+                });
+            }
+        }
+    });
+
+    function openWompiTestModal() {
+        wompiTestInitialTxId = null;
+        showWompiTestModal = true;
+    }
+
+    function closeWompiTestModal() {
+        showWompiTestModal = false;
+        wompiTestInitialTxId = null;
+        if (typeof window !== 'undefined' && window.location.search.includes('wompi_test_tx=')) {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('wompi_test_tx');
+            window.history.replaceState({}, '', url.toString());
+        }
+    }
 
     // Formulario de creación de usuario en Svelte 5 Rune (Sin prefijo $)
     let userForm = $state({
@@ -113,14 +146,23 @@
                     Gestión global de emprendimientos (Tenants), control de usuarios y cambio rápido de taller activo para soporte.
                 </p>
             </div>
-            <button
-                type="button"
-                onclick={openCreateUser}
-                class="px-4 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-medium text-xs transition-colors shadow-sm flex items-center gap-2 shrink-0 self-start sm:self-auto"
-            >
-                <span>+</span>
-                <span>Crear Usuario / Taller</span>
-            </button>
+            <div class="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+                <button
+                    type="button"
+                    onclick={openWompiTestModal}
+                    class="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-500/35 font-semibold text-xs transition-colors shadow-sm flex items-center gap-2"
+                >
+                    <span>🧪 Probar Pasarela Wompi ($1.000 COP)</span>
+                </button>
+                <button
+                    type="button"
+                    onclick={openCreateUser}
+                    class="px-4 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-medium text-xs transition-colors shadow-sm flex items-center gap-2"
+                >
+                    <span>+</span>
+                    <span>Crear Usuario / Taller</span>
+                </button>
+            </div>
         </div>
 
         <!-- KPI CARDS -->
@@ -541,3 +583,10 @@
         </div>
     </div>
 {/if}
+
+<!-- MODAL DIAGNÓSTICO DE PASARELA WOMPI ($1.000 COP) -->
+<SuperAdminWompiTestModal
+    open={showWompiTestModal}
+    initialTransactionId={wompiTestInitialTxId}
+    onClose={closeWompiTestModal}
+/>

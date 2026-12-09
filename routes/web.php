@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\Admin\AdminManagementController;
+use App\Http\Controllers\Admin\SuperAdminWompiTestController;
 use App\Http\Controllers\Auth\PasswordResetController;
 use App\Http\Controllers\Auth\RegisteredUserController;
 use App\Http\Controllers\AuthController;
@@ -256,4 +257,13 @@ Route::middleware(['auth', EnsureSingleActiveSession::class, EnsureSubscriptionA
 
     // Alias para ruta de super admin
     Route::post('/super-admin/tenants/{tenant}/extend-trial', [AdminManagementController::class, 'extendTrial']);
+
+    // Diagnóstico de Pasarela Wompi ($1.000 COP) — Exclusivo SuperAdmin
+    Route::prefix('super-admin/wompi-test')->name('super-admin.wompi-test.')->group(function (): void {
+        Route::get('/config', [SuperAdminWompiTestController::class, 'config'])->name('config');
+        Route::post('/card', [SuperAdminWompiTestController::class, 'testCard'])->name('card');
+        Route::post('/pse', [SuperAdminWompiTestController::class, 'testPse'])->name('pse');
+        Route::get('/callback', [SuperAdminWompiTestController::class, 'callback'])->name('callback');
+        Route::get('/transactions/{billingTransaction}/status', [SuperAdminWompiTestController::class, 'transactionStatus'])->name('transactions.status');
+    });
 });

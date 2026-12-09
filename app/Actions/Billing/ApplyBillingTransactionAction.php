@@ -41,8 +41,20 @@ class ApplyBillingTransactionAction
             $lockedTx->status_message = $statusMessage;
             $lockedTx->raw_payload = $wompiTxData;
 
+            if ($lockedTx->purpose === 'diagnostic_test') {
+                if ($status === 'APPROVED' && $lockedTx->applied_at === null) {
+                    $lockedTx->applied_at = now();
+                }
+
+                $lockedTx->save();
+
+                return $lockedTx;
+            }
+
             /** @var Tenant|null $tenant */
-            $tenant = Tenant::whereKey($lockedTx->tenant_id)->lockForUpdate()->first();
+            $tenant = $lockedTx->tenant_id !== null
+                ? Tenant::whereKey($lockedTx->tenant_id)->lockForUpdate()->first()
+                : null;
 
             if ($status === 'APPROVED' && $lockedTx->applied_at === null && $tenant !== null) {
                 if (in_array($lockedTx->purpose, ['subscription', 'renewal', 'upgrade'], true)) {
