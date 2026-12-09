@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Actions\Catalog\DeleteOrthogonalAttributeAction;
+use App\Actions\Catalog\DeleteProductTypeAction;
 use App\Actions\Catalog\GenerateOrthogonalVariantsAction;
+use App\Actions\Catalog\UpdateOrthogonalAttributeAction;
+use App\Actions\Catalog\UpdateProductTypeAction;
 use App\Models\OrthogonalAttribute;
 use App\Models\OrthogonalAttributeOption;
 use App\Models\Product;
@@ -17,11 +21,13 @@ use App\Models\Tenant;
 use App\Models\UnitOfMeasure;
 use App\Models\Workflow;
 use App\Support\ProductionTimeConverter;
+use App\Traits\BelongsToTenant;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
 
@@ -57,12 +63,39 @@ class ProductController extends Controller
             ->paginate(12)
             ->withQueryString();
 
+        $productTypes = ProductType::query()
+            ->withCount(['products' => fn ($q) => $q->withTrashed()])
+            ->orderBy('name', 'asc')
+            ->get(['id', 'name']);
+
+        $orthogonalAttributes = OrthogonalAttribute::query()
+            ->with(['options' => fn ($q) => $q->withCount('variants')->orderBy('id')])
+            ->orderBy('name', 'asc')
+            ->get();
+
+        $attributeIds = $orthogonalAttributes->pluck('id');
+        $usageByAttr = $attributeIds->isEmpty()
+            ? collect()
+            : DB::table('product_variant_options as pvo')
+                ->join('orthogonal_attribute_options as oao', 'oao.id', '=', 'pvo.orthogonal_attribute_option_id')
+                ->join('product_variants as pv', 'pv.id', '=', 'pvo.product_variant_id')
+                ->whereIn('oao.orthogonal_attribute_id', $attributeIds)
+                ->selectRaw('oao.orthogonal_attribute_id as attribute_id, COUNT(DISTINCT pv.product_id) as usage_count')
+                ->groupBy('oao.orthogonal_attribute_id')
+                ->pluck('usage_count', 'attribute_id');
+
+        $orthogonalAttributes->each(function (OrthogonalAttribute $attr) use ($usageByAttr): void {
+            $count = (int) ($usageByAttr[$attr->id] ?? 0);
+            $attr->setAttribute('usage_count', $count);
+            $attr->setAttribute('products_count', $count);
+        });
+
         return Inertia::render('Products/Index', [
             'products' => $products,
-            'productTypes' => ProductType::orderBy('name', 'asc')->get(['id', 'name']),
+            'productTypes' => $productTypes,
             'workflows' => Workflow::orderBy('name', 'asc')->get(['id', 'name']),
             'rawMaterials' => RawMaterial::orderBy('name', 'asc')->get(['id', 'name', 'unit_of_measure', 'current_stock', 'reserved_stock']),
-            'orthogonalAttributes' => OrthogonalAttribute::with('options')->orderBy('name', 'asc')->get(),
+            'orthogonalAttributes' => $orthogonalAttributes,
             'unitsOfMeasure' => UnitOfMeasure::orderBy('name', 'asc')->get(['id', 'name', 'abbreviation']),
             'filters' => [
                 'search' => $search,
@@ -294,15 +327,68 @@ class ProductController extends Controller
      */
     public function storeType(Request $request): RedirectResponse
     {
+        $tenantId = $this->resolveTenantId($request);
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:100'],
+            'name' => [
+                'required',
+                'string',
+                'max:100',
+                Rule::unique('product_types', 'name')->where('tenant_id', $tenantId),
+            ],
         ]);
 
         ProductType::create([
-            'name' => Str::title(trim($validated['name'])),
+            'name' => trim($validated['name']),
         ]);
 
         return redirect()->back()->with('success', 'Tipo de producto creado.');
+    }
+
+    /**
+     * Update an existing product type.
+     */
+    public function updateType(Request $request, ProductType $productType, UpdateProductTypeAction $action): JsonResponse
+    {
+        $tenantId = $this->resolveTenantId($request);
+        abort_if((int) $productType->tenant_id !== $tenantId, 403);
+
+        $validated = $request->validate([
+            'name' => [
+                'required',
+                'string',
+                'max:100',
+                Rule::unique('product_types', 'name')->where('tenant_id', $tenantId)->ignore($productType->id),
+            ],
+        ]);
+
+        $updated = $action->execute($productType, $tenantId, $validated['name']);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Tipo de producto actualizado.',
+            'product_type' => $updated,
+        ]);
+    }
+
+    /**
+     * Delete a product type if it is not referenced by any product.
+     */
+    public function destroyType(Request $request, ProductType $productType, DeleteProductTypeAction $action): JsonResponse
+    {
+        $tenantId = $this->resolveTenantId($request);
+        $result = $action->execute($productType, $tenantId);
+
+        if (!$result['deleted']) {
+            return response()->json([
+                'success' => false,
+                'message' => $result['message'],
+            ], 422);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $result['message'],
+        ]);
     }
 
     /**
@@ -310,15 +396,97 @@ class ProductController extends Controller
      */
     public function storeAttribute(Request $request): RedirectResponse
     {
+        $tenantId = $this->resolveTenantId($request);
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:100'],
+            'name' => [
+                'required',
+                'string',
+                'max:100',
+                Rule::unique('orthogonal_attributes', 'name')->where('tenant_id', $tenantId),
+            ],
         ]);
 
         OrthogonalAttribute::create([
-            'name' => Str::title(trim($validated['name'])),
+            'name' => trim($validated['name']),
         ]);
 
         return redirect()->back()->with('success', 'Eje de atributo ortogonal creado.');
+    }
+
+    /**
+     * Update an orthogonal attribute and its options.
+     */
+    public function updateAttribute(
+        Request $request,
+        OrthogonalAttribute $orthogonalAttribute,
+        UpdateOrthogonalAttributeAction $action
+    ): JsonResponse {
+        $tenantId = $this->resolveTenantId($request);
+        abort_if((int) $orthogonalAttribute->tenant_id !== $tenantId, 403);
+
+        $validated = $request->validate([
+            'name' => [
+                'required',
+                'string',
+                'max:100',
+                Rule::unique('orthogonal_attributes', 'name')->where('tenant_id', $tenantId)->ignore($orthogonalAttribute->id),
+            ],
+            'options' => ['nullable', 'array'],
+            'options.*.id' => ['nullable', 'integer'],
+            'options.*.value' => ['required', 'string', 'max:100'],
+            'options.*.sku_suffix' => ['nullable', 'string', 'max:20'],
+        ]);
+
+        $options = $request->has('options') ? ($validated['options'] ?? []) : null;
+        $result = $action->execute($orthogonalAttribute, $tenantId, $validated['name'], $options);
+
+        if (!$result['success']) {
+            return response()->json([
+                'success' => false,
+                'message' => $result['message'],
+            ], 422);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $result['message'],
+            'attribute' => $result['attribute'],
+        ]);
+    }
+
+    /**
+     * Delete an orthogonal attribute if it is not used by any product variant.
+     */
+    public function destroyAttribute(
+        Request $request,
+        OrthogonalAttribute $orthogonalAttribute,
+        DeleteOrthogonalAttributeAction $action
+    ): JsonResponse {
+        $tenantId = $this->resolveTenantId($request);
+        $result = $action->execute($orthogonalAttribute, $tenantId);
+
+        if (!$result['deleted']) {
+            return response()->json([
+                'success' => false,
+                'message' => $result['message'],
+            ], 422);
+        }
+
+        return response()->json([
+            'success' => true,
+            'message' => $result['message'],
+        ]);
+    }
+
+    /**
+     * Resolve the active tenant ID for the authenticated request.
+     */
+    private function resolveTenantId(Request $request): int
+    {
+        $tenantId = $request->user()?->currentTenant()?->id ?? BelongsToTenant::resolveCurrentTenantId();
+        abort_if($tenantId === null, 403);
+
+        return (int) $tenantId;
     }
 
     /**

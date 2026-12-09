@@ -17,6 +17,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class QuickCreateController extends Controller
 {
@@ -36,6 +37,7 @@ class QuickCreateController extends Controller
         return response()->json([
             'id' => $type->id,
             'name' => $type->name,
+            'products_count' => 0,
         ], 201);
     }
 
@@ -44,17 +46,33 @@ class QuickCreateController extends Controller
      */
     public function updateProductType(Request $request, ProductType $productType): JsonResponse
     {
+        $tenantId = (int) ($request->user()?->currentTenant()?->id ?? 0);
+        abort_if($tenantId === 0 || (int) $productType->tenant_id !== $tenantId, 403);
+
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:150'],
+            'name' => [
+                'required',
+                'string',
+                'max:100',
+                Rule::unique('product_types', 'name')->where('tenant_id', $tenantId)->ignore($productType->id),
+            ],
         ]);
 
         $productType->update([
-            'name' => Str::title(trim($validated['name'])),
+            'name' => trim($validated['name']),
+        ]);
+
+        $fresh = $productType->fresh()->loadCount([
+            'products' => fn ($q) => $q->withTrashed(),
         ]);
 
         return response()->json([
-            'id' => $productType->id,
-            'name' => $productType->name,
+            'success' => true,
+            'message' => 'Tipo de producto actualizado.',
+            'id' => $fresh->id,
+            'name' => $fresh->name,
+            'products_count' => $fresh->products_count,
+            'product_type' => $fresh,
         ]);
     }
 
@@ -290,7 +308,15 @@ class QuickCreateController extends Controller
         return response()->json([
             'id' => $attribute->id,
             'name' => $attribute->name,
-            'options' => $attribute->options,
+            'options' => $attribute->options->map(fn ($opt) => [
+                'id' => $opt->id,
+                'orthogonal_attribute_id' => $opt->orthogonal_attribute_id,
+                'value' => $opt->value,
+                'sku_suffix' => $opt->sku_suffix,
+                'variants_count' => 0,
+            ]),
+            'usage_count' => 0,
+            'products_count' => 0,
         ], 201);
     }
 
@@ -319,6 +345,7 @@ class QuickCreateController extends Controller
             'orthogonal_attribute_id' => $option->orthogonal_attribute_id,
             'value' => $option->value,
             'sku_suffix' => $option->sku_suffix,
+            'variants_count' => 0,
         ], 201);
     }
 }

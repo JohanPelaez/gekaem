@@ -5,6 +5,7 @@
     import CurrencyInput from './CurrencyInput.svelte';
     import QuickCreateModal from './QuickCreateModal.svelte';
     import AddonPurchaseModal from './AddonPurchaseModal.svelte';
+    import CatalogTaxonomyManagerModal from './CatalogTaxonomyManagerModal.svelte';
     import { csrfFetch } from '../Utils/csrfFetch.js';
     import { canViewPrices } from '../Utils/permissions.js';
     import {
@@ -32,6 +33,11 @@
         errors = {},
         onSuccess = () => {},
         onClose = () => {},
+        onTypeUpdated = () => {},
+        onTypeDeleted = () => {},
+        onAttributeUpdated = () => {},
+        onAttributeDeleted = () => {},
+        onNotify = null,
     } = $props();
 
     let authUser = $derived(page.props.auth?.user);
@@ -205,6 +211,67 @@
         );
     }
 
+    // Modal de gestión de Tipos y Atributos en contexto (sin perder datos del formulario)
+    let taxonomyManagerOpen = $state(false);
+    let taxonomyManagerTab = $state('types');
+    let localToast = $state(null);
+    let localToastTimer = null;
+
+    function openTaxonomyManager(tab = 'types') {
+        taxonomyManagerTab = tab;
+        taxonomyManagerOpen = true;
+    }
+
+    function emitNotify(type, message) {
+        if (typeof onNotify === 'function') {
+            onNotify(type, message);
+            return;
+        }
+        localToast = { type, message };
+        clearTimeout(localToastTimer);
+        localToastTimer = setTimeout(() => {
+            localToast = null;
+        }, 3800);
+    }
+
+    function handleManagerTypeUpdated(updatedType, msg) {
+        localProductTypes = localProductTypes.map((pt) =>
+            Number(pt.id) === Number(updatedType.id) ? { ...pt, ...updatedType } : pt
+        );
+        onTypeUpdated(updatedType, msg);
+    }
+
+    function handleManagerTypeDeleted(deletedId, msg) {
+        localProductTypes = localProductTypes.filter((pt) => Number(pt.id) !== Number(deletedId));
+        if (Number(productForm.product_type_id) === Number(deletedId)) {
+            productForm.product_type_id = '';
+        }
+        onTypeDeleted(deletedId, msg);
+    }
+
+    function handleManagerAttributeUpdated(updatedAttr, msg) {
+        localAttributes = localAttributes.map((a) =>
+            Number(a.id) === Number(updatedAttr.id) ? { ...a, ...updatedAttr } : a
+        );
+        if (productForm.grouped_options[updatedAttr.id]) {
+            const validIds = new Set((updatedAttr.options || []).map((o) => o.id));
+            productForm.grouped_options[updatedAttr.id] = productForm.grouped_options[updatedAttr.id].filter(
+                (id) => validIds.has(id)
+            );
+        }
+        onAttributeUpdated(updatedAttr, msg);
+    }
+
+    function handleManagerAttributeDeleted(deletedId, msg) {
+        localAttributes = localAttributes.filter((a) => Number(a.id) !== Number(deletedId));
+        if (productForm.grouped_options[deletedId]) {
+            const next = { ...productForm.grouped_options };
+            delete next[deletedId];
+            productForm.grouped_options = next;
+        }
+        onAttributeDeleted(deletedId, msg);
+    }
+
     // Modal secundario de Quick Create en contexto
     let quickModalOpen = $state(false);
     let quickModalType = $state('product-type');
@@ -344,15 +411,16 @@
         editTypeErrorMessage = '';
 
         try {
-            const res = await csrfFetch(`/quick/product-types/${editingTypeId}`, {
+            const res = await csrfFetch(`/product-types/${editingTypeId}`, {
                 method: 'PUT',
                 body: JSON.stringify({ name: editTypeName.trim() }),
             });
             const data = await res.json().catch(() => ({}));
-            if (res.ok && data.id) {
-                localProductTypes = localProductTypes.map((pt) =>
-                    Number(pt.id) === Number(data.id) ? { ...pt, name: data.name } : pt
-                );
+            const updatedType = data.product_type || (data.id ? data : null);
+            if (res.ok && updatedType?.id) {
+                const msg = data.message || 'Tipo de producto actualizado.';
+                handleManagerTypeUpdated(updatedType, msg);
+                emitNotify('success', msg);
                 showEditTypeModal = false;
                 editingTypeId = null;
                 editTypeName = '';
@@ -464,11 +532,11 @@
                     onSuccess(createdProduct);
                 } else {
                     const errData = await res.json().catch(() => ({}));
-                    alert(errData.message || 'Error al guardar el producto.');
+                    emitNotify('error', errData.message || 'Error al guardar el producto.');
                 }
             } catch (err) {
                 console.error('Error saving product in async mode:', err);
-                alert('Error de conexión al guardar el producto.');
+                emitNotify('error', 'Error de conexión al guardar el producto.');
             } finally {
                 processing = false;
             }
@@ -540,16 +608,14 @@
                         <div class="flex items-center justify-between mb-1">
                             <label for="pf-type" class="font-semibold text-slate-700 dark:text-slate-300">Tipo de Producto</label>
                             <div class="flex items-center gap-1.5">
-                                {#if productForm.product_type_id}
-                                    <button
-                                        type="button"
-                                        onclick={handleEditSelectedProductType}
-                                        class="text-[10px] text-amber-600 dark:text-amber-400 hover:underline font-bold"
-                                        title="Renombrar Tipo de Producto"
-                                    >
-                                        ✏️ Editar
-                                    </button>
-                                {/if}
+                                <button
+                                    type="button"
+                                    onclick={() => openTaxonomyManager('types')}
+                                    class="text-[10px] text-slate-500 dark:text-slate-400 hover:text-[#4F46E5] dark:hover:text-[#06B6D4] hover:underline font-bold"
+                                    title="Editar o eliminar tipos de producto"
+                                >
+                                    ✏️ Gestionar
+                                </button>
                                 <button
                                     type="button"
                                     onclick={() => openQuickCreate('product-type')}
@@ -833,16 +899,27 @@
                                 {/if}
                             </p>
                         </div>
-                        {#if !product}
+                        <div class="flex items-center gap-1.5 shrink-0">
                             <button
                                 type="button"
-                                onclick={() => openQuickCreate('attribute')}
-                                class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#4F46E5] dark:text-emerald-400 font-semibold text-xs border border-slate-200 dark:border-slate-700 flex items-center gap-1 transition-colors"
+                                onclick={() => openTaxonomyManager('attributes')}
+                                class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 font-semibold text-xs border border-slate-200 dark:border-slate-700 flex items-center gap-1 transition-colors"
+                                title="Editar o eliminar atributos y opciones"
                             >
-                                <span>+</span>
-                                <span>Nuevo Atributo</span>
+                                <span>✏️</span>
+                                <span>Gestionar</span>
                             </button>
-                        {/if}
+                            {#if !product}
+                                <button
+                                    type="button"
+                                    onclick={() => openQuickCreate('attribute')}
+                                    class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#4F46E5] dark:text-emerald-400 font-semibold text-xs border border-slate-200 dark:border-slate-700 flex items-center gap-1 transition-colors"
+                                >
+                                    <span>+</span>
+                                    <span>Nuevo Atributo</span>
+                                </button>
+                            {/if}
+                        </div>
                     </div>
 
                     {#if !product}
@@ -1009,6 +1086,39 @@
                 </div>
             </form>
         </div>
+    </div>
+{/if}
+
+<!-- MODAL DE GESTIÓN DE TIPOS Y ATRIBUTOS EN CONTEXTO -->
+<CatalogTaxonomyManagerModal
+    bind:isOpen={taxonomyManagerOpen}
+    initialTab={taxonomyManagerTab}
+    productTypes={localProductTypes}
+    orthogonalAttributes={localAttributes}
+    onTypeUpdated={handleManagerTypeUpdated}
+    onTypeDeleted={handleManagerTypeDeleted}
+    onAttributeUpdated={handleManagerAttributeUpdated}
+    onAttributeDeleted={handleManagerAttributeDeleted}
+    onNotify={emitNotify}
+/>
+
+{#if localToast}
+    <div
+        class="fixed top-[72px] right-5 z-[85] max-w-sm shadow-xl rounded-xl border backdrop-blur-sm px-3.5 py-3 flex items-start justify-between gap-2.5 text-xs {localToast.type === 'error'
+            ? 'bg-white/95 dark:bg-[#151D2C]/95 border-rose-200 dark:border-rose-500/35 text-rose-800 dark:text-rose-200'
+            : 'bg-white/95 dark:bg-[#151D2C]/95 border-emerald-200 dark:border-emerald-500/35 text-emerald-800 dark:text-emerald-200'}"
+        role="status"
+        aria-live="polite"
+    >
+        <span class="font-semibold leading-snug">{localToast.message}</span>
+        <button
+            type="button"
+            onclick={() => (localToast = null)}
+            class="text-slate-400 hover:text-slate-700 dark:hover:text-white font-bold leading-none"
+            aria-label="Cerrar notificación"
+        >
+            ×
+        </button>
     </div>
 {/if}
 

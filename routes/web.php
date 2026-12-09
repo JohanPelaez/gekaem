@@ -152,8 +152,17 @@ Route::middleware(['auth', EnsureSingleActiveSession::class, EnsureSubscriptionA
 
         // Rutas auxiliares para Tipos de Producto y Ejes Ortogonales
         Route::post('/product-types', [ProductController::class, 'storeType'])->name('product-types.store');
+        Route::match(['put', 'patch'], '/product-types/{productType}', [ProductController::class, 'updateType'])->name('product-types.update');
+        Route::delete('/product-types/{productType}', [ProductController::class, 'destroyType'])->name('product-types.destroy');
+
         Route::post('/orthogonal-attributes', [ProductController::class, 'storeAttribute'])->name('orthogonal-attributes.store');
+        Route::match(['put', 'patch'], '/orthogonal-attributes/{orthogonalAttribute}', [ProductController::class, 'updateAttribute'])->name('orthogonal-attributes.update');
+        Route::delete('/orthogonal-attributes/{orthogonalAttribute}', [ProductController::class, 'destroyAttribute'])->name('orthogonal-attributes.destroy');
         Route::post('/orthogonal-attributes/{orthogonalAttribute}/options', [ProductController::class, 'storeOption'])->name('orthogonal-attributes.options.store');
+
+        // Alias REST para Atributos de Producto
+        Route::match(['put', 'patch'], '/product-attributes/{orthogonalAttribute}', [ProductController::class, 'updateAttribute'])->name('product-attributes.update');
+        Route::delete('/product-attributes/{orthogonalAttribute}', [ProductController::class, 'destroyAttribute'])->name('product-attributes.destroy');
 
         // Módulo 3: Clientes (Nota 5: Todo pedido requiere cliente)
         Route::prefix('customers')->name('customers.')->group(function (): void {

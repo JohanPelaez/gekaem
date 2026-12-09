@@ -8,6 +8,7 @@
     import QuickCreateModal from "../../Components/QuickCreateModal.svelte";
     import ProductFormModal from "../../Components/ProductFormModal.svelte";
     import ConfirmTrashModal from "../../Components/ConfirmTrashModal.svelte";
+    import CatalogTaxonomyManagerModal from "../../Components/CatalogTaxonomyManagerModal.svelte";
     import { csrfFetch } from "../../Utils/csrfFetch.js";
     import { canViewPrices } from "../../Utils/permissions.js";
     import {
@@ -76,12 +77,19 @@
         openActionMenuProdId = prodId;
     }
 
-    // Listas locales sincronizadas para permitir creación rápida en contexto
+    // Listas locales sincronizadas para permitir creación y edición rápida en contexto
+    let localProducts = $state([]);
     let localProductTypes = $state([]);
     let localWorkflows = $state([]);
     let localRawMaterials = $state([]);
     let localAttributes = $state([]);
 
+    $effect(() => {
+        const incoming = products?.data;
+        untrack(() => {
+            localProducts = Array.isArray(incoming) ? [...incoming] : [];
+        });
+    });
     $effect(() => {
         const incoming = productTypes;
         untrack(() => {
@@ -209,6 +217,70 @@
         });
     }
 
+    // Toast flotante para confirmaciones JSON sin recargar la página
+    let toast = $state(null);
+    let toastTimer = null;
+
+    function showToast(type, message) {
+        if (!message) return;
+        toast = { type, message };
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+            toast = null;
+        }, type === "error" ? 5000 : 3500);
+    }
+
+    // Modal de gestión completa de Tipos de Producto y Atributos
+    let showTaxonomyManager = $state(false);
+    let taxonomyManagerTab = $state("types");
+
+    function openTaxonomyManager(tab = "types") {
+        taxonomyManagerTab = tab;
+        showTaxonomyManager = true;
+    }
+
+    function handleTaxonomyTypeUpdated(updatedType) {
+        localProductTypes = localProductTypes.map((t) =>
+            Number(t.id) === Number(updatedType.id)
+                ? { ...t, ...updatedType }
+                : t,
+        );
+        localProducts = localProducts.map((prod) =>
+            Number(prod.product_type_id) === Number(updatedType.id)
+                ? {
+                      ...prod,
+                      product_type: prod.product_type
+                          ? { ...prod.product_type, name: updatedType.name }
+                          : { id: updatedType.id, name: updatedType.name },
+                  }
+                : prod,
+        );
+    }
+
+    function handleTaxonomyTypeDeleted(deletedId) {
+        localProductTypes = localProductTypes.filter(
+            (t) => Number(t.id) !== Number(deletedId),
+        );
+        if (String(productTypeFilter) === String(deletedId)) {
+            productTypeFilter = "";
+            applyFilters();
+        }
+    }
+
+    function handleTaxonomyAttributeUpdated(updatedAttr) {
+        localAttributes = localAttributes.map((a) =>
+            Number(a.id) === Number(updatedAttr.id)
+                ? { ...a, ...updatedAttr }
+                : a,
+        );
+    }
+
+    function handleTaxonomyAttributeDeleted(deletedId) {
+        localAttributes = localAttributes.filter(
+            (a) => Number(a.id) !== Number(deletedId),
+        );
+    }
+
     let showEditTypeModal = $state(false);
     let editTypeName = $state("");
     let editingTypeId = $state(null);
@@ -230,23 +302,20 @@
 
         try {
             const res = await csrfFetch(
-                `/quick/product-types/${editingTypeId}`,
+                `/product-types/${editingTypeId}`,
                 {
                     method: "PUT",
                     body: JSON.stringify({ name: editTypeName.trim() }),
                 },
             );
             const data = await res.json().catch(() => ({}));
-            if (res.ok && data.id) {
-                localProductTypes = localProductTypes.map((t) =>
-                    Number(t.id) === Number(data.id)
-                        ? { ...t, name: data.name }
-                        : t,
-                );
+            const updatedType = data.product_type || (data.id ? data : null);
+            if (res.ok && updatedType?.id) {
+                handleTaxonomyTypeUpdated(updatedType);
+                showToast("success", data.message || "Tipo de producto actualizado.");
                 showEditTypeModal = false;
                 editingTypeId = null;
                 editTypeName = "";
-                router.reload({ only: ["productTypes", "products"] });
             } else {
                 editTypeErrorMessage =
                     data.message || "Error al actualizar el Tipo de Producto.";
@@ -484,6 +553,14 @@
                 </button>
                 <button
                     type="button"
+                    onclick={() => openTaxonomyManager("types")}
+                    class="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 dark:bg-[#151D2C] dark:hover:bg-slate-800 dark:text-slate-200 font-semibold text-xs border border-slate-300 dark:border-[#26334D] shadow-xs flex items-center gap-1.5 transition-colors"
+                >
+                    <span>⚙️</span>
+                    <span>Gestionar Tipos y Atributos</span>
+                </button>
+                <button
+                    type="button"
                     onclick={openCreateProduct}
                     class="px-3.5 py-1.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-semibold text-xs shadow-sm flex items-center gap-1.5 transition-all"
                 >
@@ -525,7 +602,7 @@
                     ? 'bg-[#4F46E5] text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'}"
             >
-                Tipos de Producto ({productTypes.length})
+                Tipos de Producto ({localProductTypes.length})
             </button>
         </div>
 
@@ -674,7 +751,7 @@
                             <tbody
                                 class="divide-y divide-slate-100 dark:divide-[#26334D]/60 text-slate-700 dark:text-slate-300"
                             >
-                                {#each products.data as prod (prod.id)}
+                                {#each localProducts as prod (prod.id)}
                                     {@const isExpanded = expandedRows.has(
                                         prod.id,
                                     )}
@@ -1146,7 +1223,7 @@
                 <div
                     class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
                 >
-                    {#each products.data as prod (prod.id)}
+                    {#each localProducts as prod (prod.id)}
                         <div
                             class="bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] rounded-2xl p-5 flex flex-col justify-between shadow-sm group hover:border-[#4F46E5] dark:hover:border-[#06B6D4] transition"
                         >
@@ -1402,24 +1479,42 @@
         {:else if activeTab === "attributes"}
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {#each localAttributes as attr (attr.id)}
+                    {@const attrUsage = Number(attr.usage_count ?? attr.products_count ?? 0)}
                     <div
                         class="bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] rounded-2xl p-5 shadow-sm space-y-3"
                     >
                         <div
-                            class="flex items-center justify-between border-b border-slate-100 dark:border-[#26334D] pb-2.5"
+                            class="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-[#26334D] pb-2.5"
                         >
-                            <h3
-                                class="font-bold text-slate-900 dark:text-white text-base"
-                            >
-                                {attr.name}
-                            </h3>
-                            <button
-                                type="button"
-                                onclick={() => openAddOption(attr)}
-                                class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#4F46E5] dark:text-emerald-400 font-semibold text-xs border border-slate-200 dark:border-[#26334D]"
-                            >
-                                + Opción
-                            </button>
+                            <div class="flex items-center gap-2 min-w-0">
+                                <h3
+                                    class="font-bold text-slate-900 dark:text-white text-base truncate"
+                                >
+                                    {attr.name}
+                                </h3>
+                                <span
+                                    class="px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
+                                >
+                                    {attrUsage === 1 ? "1 producto" : `${attrUsage} productos`}
+                                </span>
+                            </div>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                <button
+                                    type="button"
+                                    onclick={() => openTaxonomyManager("attributes")}
+                                    class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-amber-50 dark:bg-slate-800 dark:hover:bg-amber-950/30 text-slate-600 hover:text-amber-700 dark:text-slate-300 dark:hover:text-amber-300 font-semibold text-xs border border-slate-200 dark:border-[#26334D]"
+                                    title="Editar o eliminar atributos"
+                                >
+                                    ✏️
+                                </button>
+                                <button
+                                    type="button"
+                                    onclick={() => openAddOption(attr)}
+                                    class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-[#4F46E5] dark:text-emerald-400 font-semibold text-xs border border-slate-200 dark:border-[#26334D]"
+                                >
+                                    + Opción
+                                </button>
+                            </div>
                         </div>
                         <div class="space-y-1.5">
                             {#each attr.options ?? [] as opt}
@@ -1450,17 +1545,29 @@
         {:else if activeTab === "types"}
             <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
                 {#each localProductTypes as pt (pt.id)}
+                    {@const typeCount = Number(pt.products_count ?? 0)}
                     <div
-                        class="p-4 bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] rounded-xl flex items-center justify-between shadow-sm"
+                        class="p-4 bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] rounded-xl flex items-center justify-between gap-2 shadow-sm"
                     >
-                        <span
-                            class="font-bold text-slate-900 dark:text-white text-sm"
-                            >{pt.name}</span
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span
+                                class="font-bold text-slate-900 dark:text-white text-sm truncate"
+                                >{pt.name}</span
+                            >
+                            <span
+                                class="text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
+                            >
+                                {typeCount === 1 ? "1 producto" : `${typeCount} productos`}
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            onclick={() => openTaxonomyManager("types")}
+                            class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-amber-50 dark:bg-slate-800 dark:hover:bg-amber-950/30 text-slate-600 hover:text-amber-700 dark:text-slate-300 dark:hover:text-amber-300 text-xs font-semibold border border-slate-200 dark:border-[#26334D] shrink-0"
+                            title="Editar o eliminar tipos de producto"
                         >
-                        <span
-                            class="text-[10px] uppercase font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
-                            >ID #{pt.id}</span
-                        >
+                            ⚙️ Gestionar
+                        </button>
                     </div>
                 {/each}
             </div>
@@ -1473,13 +1580,67 @@
     bind:isOpen={showProductModal}
     product={editingProduct}
     asyncMode={false}
-    {productTypes}
-    {workflows}
-    {rawMaterials}
-    {orthogonalAttributes}
+    productTypes={localProductTypes}
+    workflows={localWorkflows}
+    rawMaterials={localRawMaterials}
+    orthogonalAttributes={localAttributes}
     {unitsOfMeasure}
     {errors}
+    onTypeUpdated={handleTaxonomyTypeUpdated}
+    onTypeDeleted={handleTaxonomyTypeDeleted}
+    onAttributeUpdated={handleTaxonomyAttributeUpdated}
+    onAttributeDeleted={handleTaxonomyAttributeDeleted}
+    onNotify={showToast}
 />
+
+<!-- MODAL DE GESTIÓN COMPLETA DE TIPOS Y ATRIBUTOS -->
+<CatalogTaxonomyManagerModal
+    bind:isOpen={showTaxonomyManager}
+    initialTab={taxonomyManagerTab}
+    productTypes={localProductTypes}
+    orthogonalAttributes={localAttributes}
+    onTypeUpdated={handleTaxonomyTypeUpdated}
+    onTypeDeleted={handleTaxonomyTypeDeleted}
+    onAttributeUpdated={handleTaxonomyAttributeUpdated}
+    onAttributeDeleted={handleTaxonomyAttributeDeleted}
+    onNotify={showToast}
+/>
+
+<!-- TOAST FLOTANTE DE CONFIRMACIÓN -->
+{#if toast}
+    <div
+        class="fixed top-[72px] right-5 z-[85] w-[calc(100vw-2.5rem)] max-w-sm pointer-events-none"
+        role="status"
+        aria-live="polite"
+    >
+        <div
+            class="pointer-events-auto shadow-xl rounded-xl border backdrop-blur-sm px-3.5 py-3 flex items-start justify-between gap-2.5 text-xs transition-all {toast.type === 'error'
+                ? 'bg-white/95 dark:bg-[#151D2C]/95 border-rose-200 dark:border-rose-500/35 text-rose-800 dark:text-rose-200'
+                : 'bg-white/95 dark:bg-[#151D2C]/95 border-emerald-200 dark:border-emerald-500/35 text-emerald-800 dark:text-emerald-200'}"
+        >
+            <div class="flex items-start gap-2.5 min-w-0">
+                <span
+                    class="w-5 h-5 mt-0.5 rounded-full text-white flex items-center justify-center font-bold text-[11px] shrink-0 shadow-xs {toast.type === 'error'
+                        ? 'bg-rose-500'
+                        : 'bg-emerald-500'}"
+                >
+                    {toast.type === "error" ? "!" : "✓"}
+                </span>
+                <p class="font-semibold leading-snug break-words">
+                    {toast.message}
+                </p>
+            </div>
+            <button
+                type="button"
+                onclick={() => (toast = null)}
+                class="text-slate-400 hover:text-slate-700 dark:text-slate-400 dark:hover:text-white font-bold text-sm leading-none px-1 py-0.5 rounded-md transition-colors shrink-0 cursor-pointer"
+                aria-label="Cerrar notificación"
+            >
+                ×
+            </button>
+        </div>
+    </div>
+{/if}
 
 <!-- MODAL CREAR TIPO DE PRODUCTO -->
 {#if showTypeModal}
