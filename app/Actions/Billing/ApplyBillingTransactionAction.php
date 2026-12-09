@@ -100,6 +100,7 @@ class ApplyBillingTransactionAction
             } elseif (
                 in_array($status, ['DECLINED', 'ERROR', 'VOIDED'], true)
                 && in_array($lockedTx->purpose, ['subscription', 'renewal'], true)
+                && ($lockedTx->payment_method_type ?? 'CARD') !== 'PSE'
                 && $lockedTx->applied_at === null
                 && $tenant !== null
             ) {

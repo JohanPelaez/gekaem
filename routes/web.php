@@ -213,10 +213,13 @@ Route::middleware(['auth', EnsureSingleActiveSession::class, EnsureSubscriptionA
             Route::post('/change-plan', [PaymentController::class, 'changePlan'])->name('change-plan');
         });
         Route::get('/settings/billing', [PaymentController::class, 'billing'])->name('settings.billing');
+        Route::get('/settings/billing/wompi/callback', [BillingController::class, 'wompiCallback'])->name('billing.wompi.callback');
 
         // Endpoints API de Facturación Wompi (CEO / Super Admin)
         Route::prefix('billing')->name('billing.')->group(function (): void {
             Route::get('/wompi/acceptance', [BillingController::class, 'wompiAcceptance'])->name('wompi.acceptance');
+            Route::get('/wompi/pse-banks', [BillingController::class, 'pseBanks'])->name('wompi.pse-banks');
+            Route::post('/pse/init', [BillingController::class, 'initPse'])->name('pse.init');
             Route::post('/payment-method', [BillingController::class, 'storePaymentMethod'])->name('payment-method.store');
             Route::post('/addons/purchase', [BillingController::class, 'purchaseAddon'])->name('addons.purchase');
             Route::post('/charge-now', [BillingController::class, 'chargeNow'])->name('charge-now');

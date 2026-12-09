@@ -23,6 +23,7 @@ class BillingTransaction extends Model
         'reference',
         'wompi_transaction_id',
         'purpose',
+        'payment_method_type',
         'plan_type',
         'billing_cycle',
         'addon_type',

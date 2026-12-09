@@ -3,6 +3,7 @@
     import { router, Link, page } from '@inertiajs/svelte';
     import AppLayout from '../../Layouts/AppLayout.svelte';
     import AddonPurchaseModal from '../../Components/AddonPurchaseModal.svelte';
+    import PsePaymentForm from '../../Components/PsePaymentForm.svelte';
     import { csrfFetch } from '../../Utils/csrfFetch.js';
     import {
         fetchWompiAcceptance,
@@ -13,6 +14,8 @@
     let {
         tenant = {},
         isTrialExpired = false,
+        is_manual_renewal = null,
+        days_until_period_end = null,
         billingHistory = [],
         plansCatalog = null,
         buyAddon = null,
@@ -44,6 +47,81 @@
     let retryingCharge = $state(false);
     let retryChargeStage = $state('');
     let retryChargeError = $state('');
+
+    // Pestañas de método de pago: Tarjeta vs PSE
+    let planPaymentMethod = $state('card');
+    let blockedPaymentTab = $state('card');
+
+    // Polling automático si regresa del banco PSE con ?pending_tx={id}
+    let pendingPseTxId = $state(null);
+    let pollingPse = $state(false);
+    let pseStatusBanner = $state('');
+    let pseStatusError = $state('');
+
+    let defaultPayerName = $derived(page.props.auth?.user?.name ?? '');
+    let defaultPayerPhone = $derived(tenant?.phone ?? page.props.auth?.tenant?.phone ?? '');
+    let isManualRenewal = $derived(
+        is_manual_renewal !== null ? Boolean(is_manual_renewal) : Boolean(tenant?.is_manual_renewal ?? !tenant?.has_payment_method)
+    );
+    let daysUntilPeriodEnd = $derived(
+        days_until_period_end !== null
+            ? Number(days_until_period_end)
+            : (tenant?.days_until_period_end !== null && tenant?.days_until_period_end !== undefined
+                ? Number(tenant.days_until_period_end)
+                : null)
+    );
+    let showManualRenewalWarning = $derived(
+        tenant?.subscription_status === 'active' &&
+        isManualRenewal &&
+        daysUntilPeriodEnd !== null &&
+        daysUntilPeriodEnd <= 5 &&
+        daysUntilPeriodEnd >= 0
+    );
+
+    let pendingTxChecked = false;
+    $effect(() => {
+        if (pendingTxChecked || typeof window === 'undefined') return;
+        pendingTxChecked = true;
+        const params = new URLSearchParams(window.location.search);
+        const rawTxId = params.get('pending_tx');
+        if (!rawTxId) return;
+
+        const txId = Number.parseInt(rawTxId, 10);
+        if (Number.isNaN(txId) || txId <= 0) return;
+
+        untrack(() => {
+            pendingPseTxId = txId;
+            pollingPse = true;
+            pseStatusError = '';
+            pseStatusBanner = 'Verificando confirmación de tu pago PSE con el banco...';
+
+            pollBillingTransaction(txId, { maxAttempts: 15, intervalMs: 2500 }).then((pollResult) => {
+                pollingPse = false;
+                const cleanUrl = window.location.pathname;
+                window.history.replaceState({}, '', cleanUrl);
+
+                if (pollResult.status === 'APPROVED') {
+                    pseStatusBanner = '';
+                    cardSuccessToast = '¡Pago PSE aprobado con éxito! Tu plan o adicional ya se encuentra activo.';
+                    router.reload({ preserveScroll: true });
+                } else if (['DECLINED', 'ERROR', 'VOIDED'].includes(pollResult.status)) {
+                    pseStatusBanner = '';
+                    pseStatusError = pollResult.status_message || pollResult.message || 'El pago PSE no fue aprobado. Puedes intentarlo nuevamente o elegir otro banco.';
+                    router.reload({ preserveScroll: true });
+                } else {
+                    pseStatusBanner = 'Tu banco aún está confirmando la transacción PSE. En cuanto ACH notifique a Wompi, tu plan o adicional se activará automáticamente.';
+                    router.reload({ preserveScroll: true });
+                }
+            });
+        });
+    });
+
+    function jumpToPseRenewal() {
+        planPaymentMethod = 'pse';
+        if (typeof document !== 'undefined') {
+            document.getElementById('plan-payment-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+    }
 
     async function handleRetryChargeNow() {
         if (retryingCharge) return;
@@ -660,7 +738,62 @@
             {/if}
         {/if}
 
-        <!-- TOASTS DE ÉXITO -->
+        <!-- TOASTS DE ÉXITO Y ESTADO PSE -->
+        {#if page.props.flash?.success}
+            <div class="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
+                ✓ {page.props.flash.success}
+            </div>
+        {/if}
+
+        {#if page.props.flash?.error}
+            <div class="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+                ⚠️ {page.props.flash.error}
+            </div>
+        {/if}
+
+        {#if pollingPse || pseStatusBanner}
+            <div class="p-4 rounded-2xl bg-indigo-500/10 border-2 border-indigo-500/40 text-indigo-900 dark:text-indigo-200 text-xs sm:text-sm font-bold flex items-center gap-3">
+                <span class="text-lg {pollingPse ? 'animate-spin' : ''}">⏳</span>
+                <span>{pseStatusBanner || 'Verificando confirmación de tu pago PSE con el banco...'}</span>
+            </div>
+        {/if}
+
+        {#if pseStatusError}
+            <div class="p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold">
+                ⚠️ {pseStatusError}
+            </div>
+        {/if}
+
+        {#if showManualRenewalWarning}
+            <div class="p-4 rounded-2xl bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div class="flex items-start gap-3">
+                    <span class="text-xl shrink-0">⏳</span>
+                    <div class="text-xs text-amber-950 dark:text-amber-200 leading-relaxed">
+                        <strong>
+                            Tu periodo actual vence en {daysUntilPeriodEnd} {daysUntilPeriodEnd === 1 ? 'día' : 'días'}.
+                        </strong>
+                        Renuévalo ahora con PSE o registra una tarjeta para renovación automática.
+                    </div>
+                </div>
+                <div class="flex items-center gap-2 shrink-0">
+                    <button
+                        type="button"
+                        onclick={jumpToPseRenewal}
+                        class="px-3.5 py-2 rounded-xl text-xs font-extrabold bg-[#4F46E5] hover:bg-[#4338CA] text-white shadow-sm transition-colors cursor-pointer"
+                    >
+                        🏦 Renovar con PSE
+                    </button>
+                    <button
+                        type="button"
+                        onclick={openModal}
+                        class="px-3.5 py-2 rounded-xl text-xs font-bold text-amber-950 dark:text-amber-100 bg-amber-400/80 dark:bg-amber-500/20 border border-amber-500/40 hover:bg-amber-300 transition-colors cursor-pointer"
+                    >
+                        💳 Registrar Tarjeta
+                    </button>
+                </div>
+            </div>
+        {/if}
+
         {#if cardSuccessToast}
             <div class="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs font-semibold">
                 ✓ {cardSuccessToast}
@@ -682,24 +815,58 @@
         <!-- ========================================================================= -->
         <!-- ALERTA CRÍTICA: COBRO RECHAZADO (PAST_DUE) O SUSCRIPCIÓN/PRUEBA EXPIRADA  -->
         <!-- ========================================================================= -->
-        {#if tenant.subscription_status === 'past_due'}
-            <div class="p-5 rounded-2xl bg-gradient-to-r from-rose-950/90 via-rose-900/75 to-red-950/90 border-2 border-rose-500/80 shadow-xl shadow-rose-950/50 space-y-3">
-                <div class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
-                    <div class="flex items-start gap-3.5">
-                        <div class="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 flex items-center justify-center text-xl shrink-0">
-                            ⚠️
-                        </div>
-                        <div>
-                            <h2 class="text-base font-extrabold text-white">
-                                Cobro automático rechazado · Taller temporalmente suspendido
-                            </h2>
-                            <p class="text-xs sm:text-sm text-rose-100 mt-1 leading-relaxed">
-                                Tu último cobro automático fue rechazado por tu entidad bancaria. Puedes reintentar el cobro ahora con tu tarjeta actual o registrar una tarjeta diferente para reactivar tu taller al instante.
-                            </p>
-                        </div>
+        {#if tenant.subscription_status === 'past_due' || isWorkshopDisabled}
+            <div class="p-5 sm:p-6 rounded-2xl bg-gradient-to-br from-rose-950/95 via-rose-900/85 to-red-950/95 border-2 border-rose-500/80 shadow-xl shadow-rose-950/50 space-y-4">
+                <div class="flex items-start gap-3.5">
+                    <div class="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 flex items-center justify-center text-xl shrink-0">
+                        ⚠️
                     </div>
+                    <div>
+                        <h2 class="text-base font-extrabold text-white">
+                            {#if tenant.subscription_status === 'past_due'}
+                                Cobro automático rechazado · Taller temporalmente suspendido
+                            {:else if tenant.subscription_status === 'expired'}
+                                Tu suscripción o periodo de prueba ha expirado
+                            {:else}
+                                Tu periodo de prueba de 15 días ha finalizado
+                            {/if}
+                        </h2>
+                        <p class="text-xs sm:text-sm text-rose-100 mt-1 leading-relaxed">
+                            {#if tenant.subscription_status === 'past_due'}
+                                Tu último cobro automático fue rechazado por tu entidad bancaria. Reactiva tu taller al instante pagando con tarjeta o directamente desde tu banco con PSE.
+                            {:else}
+                                Para continuar gestionando tu taller y acceder a tus pedidos, reactiva tu suscripción eligiendo Tarjeta o PSE con Wompi.
+                            {/if}
+                        </p>
+                    </div>
+                </div>
 
-                    <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+                <!-- Pestañas de reactivación: Tarjeta vs PSE -->
+                <div class="grid grid-cols-2 gap-2 p-1 rounded-xl bg-black/30 border border-rose-400/30 max-w-md">
+                    <button
+                        type="button"
+                        onclick={() => { blockedPaymentTab = 'card'; }}
+                        class="py-2 px-3 rounded-lg text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 {blockedPaymentTab === 'card'
+                            ? 'bg-white text-rose-950 shadow-sm'
+                            : 'text-rose-100 hover:bg-white/10'}"
+                    >
+                        <span>💳</span>
+                        <span>Tarjeta</span>
+                    </button>
+                    <button
+                        type="button"
+                        onclick={() => { blockedPaymentTab = 'pse'; }}
+                        class="py-2 px-3 rounded-lg text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 {blockedPaymentTab === 'pse'
+                            ? 'bg-white text-rose-950 shadow-sm'
+                            : 'text-rose-100 hover:bg-white/10'}"
+                    >
+                        <span>🏦</span>
+                        <span>PSE</span>
+                    </button>
+                </div>
+
+                {#if blockedPaymentTab === 'card'}
+                    <div class="flex flex-wrap items-center gap-2.5 pt-1">
                         {#if tenant.has_payment_method}
                             <button
                                 type="button"
@@ -720,69 +887,33 @@
                             type="button"
                             onclick={openModal}
                             disabled={retryingCharge}
-                            class="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs sm:text-sm border border-rose-400/50 shadow-lg transition-transform active:scale-95 whitespace-nowrap cursor-pointer disabled:opacity-60"
-                        >
-                            💳 Cambiar Tarjeta
-                        </button>
-                    </div>
-                </div>
-
-                {#if retryChargeError}
-                    <div class="p-3 rounded-xl bg-rose-950/80 border border-rose-400/40 text-rose-200 text-xs font-semibold flex items-start gap-2">
-                        <span class="shrink-0">❌</span>
-                        <span>{retryChargeError}</span>
-                    </div>
-                {/if}
-            </div>
-        {:else if isWorkshopDisabled}
-            <div class="p-5 rounded-2xl bg-gradient-to-r from-rose-950/80 via-rose-900/60 to-red-950/80 border-2 border-rose-500/80 shadow-xl shadow-rose-950/50 space-y-3">
-                <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                    <div class="flex items-start gap-3.5">
-                        <div class="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 flex items-center justify-center text-xl shrink-0">
-                            ⚠️
-                        </div>
-                        <div>
-                            <h2 class="text-base font-extrabold text-white">
-                                {tenant.subscription_status === 'expired'
-                                    ? 'Tu suscripción o periodo de prueba ha expirado'
-                                    : 'Tu periodo de prueba de 15 días ha finalizado'}
-                            </h2>
-                            <p class="text-xs sm:text-sm text-rose-200 mt-1 leading-relaxed">
-                                Para continuar gestionando tu taller y acceder a tus pedidos, por favor regulariza tu método de pago en Wompi.
-                            </p>
-                        </div>
-                    </div>
-
-                    <div class="flex flex-wrap items-center gap-2 shrink-0">
-                        {#if tenant.has_payment_method}
-                            <button
-                                type="button"
-                                onclick={handleRetryChargeNow}
-                                disabled={retryingCharge}
-                                class="px-4 py-3 rounded-xl bg-white text-rose-900 font-extrabold text-xs sm:text-sm hover:bg-rose-50 shadow-lg transition-transform active:scale-95 whitespace-nowrap cursor-pointer disabled:opacity-60"
-                            >
-                                {retryingCharge ? (retryChargeStage || 'Procesando...') : '🔄 Reintentar Cobro Ahora'}
-                            </button>
-                        {/if}
-                        <button
-                            type="button"
-                            onclick={openModal}
-                            disabled={retryingCharge}
-                            class="px-5 py-3 rounded-xl {tenant.has_payment_method ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-400/50' : 'bg-white text-rose-900 hover:bg-rose-50'} font-extrabold text-xs sm:text-sm shadow-lg transition-transform active:scale-95 shrink-0 whitespace-nowrap cursor-pointer"
+                            class="px-5 py-3 rounded-xl {tenant.has_payment_method ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-400/50' : 'bg-white text-rose-900 hover:bg-rose-50'} font-extrabold text-xs sm:text-sm shadow-lg transition-transform active:scale-95 whitespace-nowrap cursor-pointer disabled:opacity-60"
                         >
                             💳 {tenant.has_payment_method ? 'Cambiar Tarjeta' : 'Agregar Tarjeta Ahora'}
                         </button>
                     </div>
-                </div>
 
-                {#if retryChargeError}
-                    <div class="p-3 rounded-xl bg-rose-950/80 border border-rose-400/40 text-rose-200 text-xs font-semibold flex items-start gap-2">
-                        <span class="shrink-0">❌</span>
-                        <span>{retryChargeError}</span>
+                    {#if retryChargeError}
+                        <div class="p-3 rounded-xl bg-rose-950/80 border border-rose-400/40 text-rose-200 text-xs font-semibold flex items-start gap-2">
+                            <span class="shrink-0">❌</span>
+                            <span>{retryChargeError}</span>
+                        </div>
+                    {/if}
+                {:else}
+                    <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] text-slate-900 dark:text-slate-100">
+                        <PsePaymentForm
+                            purpose="renewal"
+                            planType={selectedPlan}
+                            billingCycle={selectedCycle}
+                            amountCop={previewTotalForSelection}
+                            description={`${selectedPlan === 'pro' ? 'Plan Profesional' : 'Plan Básico'} (${isSelectedAnnual ? 'Anual 20% OFF' : 'Mensual'})`}
+                            defaultFullName={defaultPayerName}
+                            defaultPhone={defaultPayerPhone}
+                        />
                     </div>
                 {/if}
             </div>
-        {:else if !isTrialExpired && !tenant.has_payment_method}
+        {:else if !isTrialExpired && !tenant.has_payment_method && tenant.subscription_status === 'trialing'}
             <div class="p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent border border-amber-500/30 flex items-center justify-between gap-4">
                 <div class="flex items-center gap-3">
                     <span class="text-xl">⏳</span>
@@ -1008,7 +1139,7 @@
         <!-- ========================================================================= -->
         <!-- SECCIÓN 2: CAMBIAR DE PLAN (BÁSICO <-> PROFESIONAL) Y CICLO (20% OFF)     -->
         <!-- ========================================================================= -->
-        <div class="p-6 rounded-2xl bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] shadow-sm space-y-5">
+        <div id="plan-payment-section" class="p-6 rounded-2xl bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] shadow-sm space-y-5">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                     <h2 class="text-base font-extrabold text-slate-900 dark:text-white">
@@ -1134,34 +1265,89 @@
                 </div>
             {/if}
 
-            <!-- Resumen y Botón de Confirmación -->
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-[#26334D]">
-                <div class="text-xs text-slate-600 dark:text-slate-300">
-                    Nuevo total estimado ({isSelectedAnnual ? 'Anual 20% OFF' : 'Mensual'}):
-                    <strong class="text-slate-900 dark:text-white font-mono ml-1">
-                        {formatCurrency(previewTotalForSelection)} / {isSelectedAnnual ? 'año' : 'mes'}
-                    </strong>
-                    {#if hasActiveExtras}
-                        <span class="text-[11px] text-slate-500 dark:text-slate-400 block">
-                            Conserva tus adicionales activos ({tenant.extra_ceo_seats} CEO, {tenant.extra_worker_seats} Operarios, {tenant.extra_workflows} Flujos).
-                        </span>
-                    {/if}
+            <!-- Selector de Método de Pago: Tarjeta vs PSE -->
+            <div class="pt-3 border-t border-slate-100 dark:border-[#26334D] space-y-4">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div class="text-xs text-slate-600 dark:text-slate-300">
+                        Total seleccionado ({isSelectedAnnual ? 'Anual 20% OFF' : 'Mensual'}):
+                        <strong class="text-slate-900 dark:text-white font-mono ml-1">
+                            {formatCurrency(previewTotalForSelection)} / {isSelectedAnnual ? 'año' : 'mes'}
+                        </strong>
+                        {#if hasActiveExtras}
+                            <span class="text-[11px] text-slate-500 dark:text-slate-400 block">
+                                Conserva tus adicionales activos ({tenant.extra_ceo_seats} CEO, {tenant.extra_worker_seats} Operarios, {tenant.extra_workflows} Flujos).
+                            </span>
+                        {/if}
+                    </div>
+
+                    <div class="inline-flex items-center p-1 rounded-xl bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] self-start sm:self-auto">
+                        <button
+                            type="button"
+                            onclick={() => { planPaymentMethod = 'card'; }}
+                            class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1.5 {planPaymentMethod === 'card'
+                                ? 'bg-white dark:bg-[#151D2C] text-[#4F46E5] dark:text-white shadow-sm border border-slate-200/80 dark:border-[#26334D]'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'}"
+                        >
+                            <span>💳</span>
+                            <span>Tarjeta (Débito Automático)</span>
+                        </button>
+                        <button
+                            type="button"
+                            onclick={() => { planPaymentMethod = 'pse'; }}
+                            class="px-3 py-1.5 rounded-lg text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1.5 {planPaymentMethod === 'pse'
+                                ? 'bg-white dark:bg-[#151D2C] text-[#4F46E5] dark:text-white shadow-sm border border-slate-200/80 dark:border-[#26334D]'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'}"
+                        >
+                            <span>🏦</span>
+                            <span>PSE (Pago desde tu Banco)</span>
+                        </button>
+                    </div>
                 </div>
 
-                <button
-                    type="button"
-                    onclick={submitPlanChange}
-                    disabled={!hasPlanOrCycleChanged || downgradeIssues.length > 0 || changingPlan}
-                    class="px-5 py-2.5 rounded-xl text-xs font-extrabold text-white bg-[#4F46E5] hover:bg-[#4338CA] shadow-md shadow-[#4F46E5]/20 transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
-                >
-                    {#if changingPlan}
-                        <span>Guardando cambio...</span>
-                    {:else if !hasPlanOrCycleChanged}
-                        <span>Configuración Actual</span>
+                {#if planPaymentMethod === 'card'}
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                            {#if tenant.has_payment_method}
+                                Los cambios de plan o ciclo se aplicarán con tu tarjeta terminada en <strong>{tenant.card_last_four ?? '****'}</strong>.
+                            {:else}
+                                Guarda tu preferencia de plan/ciclo o registra una tarjeta para cobro recurrente automático.
+                            {/if}
+                        </p>
+
+                        <button
+                            type="button"
+                            onclick={submitPlanChange}
+                            disabled={!hasPlanOrCycleChanged || downgradeIssues.length > 0 || changingPlan}
+                            class="px-5 py-2.5 rounded-xl text-xs font-extrabold text-white bg-[#4F46E5] hover:bg-[#4338CA] shadow-md shadow-[#4F46E5]/20 transition-all disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer whitespace-nowrap"
+                        >
+                            {#if changingPlan}
+                                <span>Guardando cambio...</span>
+                            {:else if !hasPlanOrCycleChanged}
+                                <span>Configuración Actual</span>
+                            {:else}
+                                <span>Guardar Cambio de Plan / Ciclo</span>
+                            {/if}
+                        </button>
+                    </div>
+                {:else}
+                    {#if downgradeIssues.length > 0}
+                        <p class="text-xs text-amber-700 dark:text-amber-300 font-semibold">
+                            Ajusta los cupos indicados arriba antes de pagar el Plan Básico con PSE.
+                        </p>
                     {:else}
-                        <span>Guardar Cambio de Plan / Ciclo</span>
+                        <div class="p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D]">
+                            <PsePaymentForm
+                                purpose={hasPlanOrCycleChanged ? 'upgrade' : (tenant.subscription_status === 'active' ? 'renewal' : 'subscription')}
+                                planType={selectedPlan}
+                                billingCycle={selectedCycle}
+                                amountCop={previewTotalForSelection}
+                                description={`${selectedPlan === 'pro' ? 'Plan Profesional' : 'Plan Básico'} (${isSelectedAnnual ? 'Anual 20% OFF' : 'Mensual'})`}
+                                defaultFullName={defaultPayerName}
+                                defaultPhone={defaultPayerPhone}
+                            />
+                        </div>
                     {/if}
-                </button>
+                {/if}
             </div>
         </div>
 
@@ -1367,10 +1553,17 @@
                                         {item.description}
                                     </td>
                                     <td class="py-3.5 px-4">
-                                        <span class="inline-flex items-center gap-1 font-mono text-[11px]">
-                                            <span>💳</span>
-                                            <span>{item.card_brand ?? 'Tarjeta'} •••• {item.card_last_four ?? '••••'}</span>
-                                        </span>
+                                        {#if item.payment_method_type === 'PSE'}
+                                            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-500/10 text-[#4F46E5] dark:text-indigo-300 border border-[#4F46E5]/25">
+                                                <span>🏦</span>
+                                                <span>PSE</span>
+                                            </span>
+                                        {:else}
+                                            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700">
+                                                <span>💳</span>
+                                                <span>{item.card_last_four ? `Tarjeta •••• ${item.card_last_four}` : 'Tarjeta'}</span>
+                                            </span>
+                                        {/if}
                                     </td>
                                     <td class="py-3.5 px-4 font-bold text-slate-900 dark:text-white">
                                         {formatCurrency(item.amount)}

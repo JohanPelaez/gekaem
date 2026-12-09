@@ -6,13 +6,16 @@ namespace App\Http\Controllers;
 
 use App\Actions\Billing\ApplyBillingTransactionAction;
 use App\Actions\Billing\ChargeSubscriptionNowAction;
+use App\Actions\Billing\InitiatePsePaymentAction;
 use App\Actions\Billing\PurchaseAddonAction;
 use App\Actions\Billing\RegisterWompiPaymentMethodAction;
+use App\Http\Requests\InitiatePsePaymentRequest;
 use App\Http\Requests\StoreWompiPaymentMethodRequest;
 use App\Models\BillingTransaction;
 use App\Models\Tenant;
 use App\Services\WompiService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 
 class BillingController extends Controller
@@ -233,6 +236,97 @@ class BillingController extends Controller
             'planQuotas' => $tenant->getQuotaSummary(),
             'subscription_status' => $tenant->subscription_status,
         ]);
+    }
+
+    /**
+     * Return cached list of active PSE financial institutions from Wompi.
+     */
+    public function pseBanks(Request $request, WompiService $wompiService): JsonResponse
+    {
+        $this->authorizeBillingOwner($request);
+
+        try {
+            return response()->json([
+                'banks' => $wompiService->getPseFinancialInstitutions(),
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], 502);
+        }
+    }
+
+    /**
+     * Initialize a PSE payment transaction with Wompi and return the ACH redirect URL.
+     */
+    public function initPse(
+        InitiatePsePaymentRequest $request,
+        InitiatePsePaymentAction $action
+    ): JsonResponse {
+        $tenant = $this->resolveCurrentTenant($request);
+        $email = (string) ($request->user()?->email ?: $tenant->email ?: 'facturacion@gekaem.com');
+
+        try {
+            $result = $action->execute($tenant, $request->validated(), $email);
+
+            return response()->json([
+                'success' => true,
+                'transaction_id' => $result['transaction_id'],
+                'wompi_transaction_id' => $result['wompi_transaction_id'],
+                'async_payment_url' => $result['async_payment_url'],
+            ]);
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
+    }
+
+    /**
+     * Handle idempotent redirect callback from Wompi after PSE bank authorization.
+     */
+    public function wompiCallback(Request $request, WompiService $wompiService): RedirectResponse
+    {
+        $this->authorizeBillingOwner($request);
+        $tenant = $this->resolveCurrentTenant($request);
+        $wompiTxId = trim((string) $request->query('id', ''));
+
+        if ($wompiTxId === '') {
+            return redirect()->route('settings.billing')->with('error', 'No se recibió el identificador de la transacción PSE.');
+        }
+
+        $tx = BillingTransaction::withoutGlobalScope('tenant')
+            ->where('tenant_id', $tenant->id)
+            ->where('wompi_transaction_id', $wompiTxId)
+            ->first();
+
+        if ($tx === null) {
+            return redirect()->route('settings.billing')->with('error', 'No encontramos la transacción PSE asociada a tu taller.');
+        }
+
+        $wompiData = $wompiService->getTransaction($wompiTxId);
+        if ($wompiData !== null) {
+            $tx = $this->applyTransactionResult($tx, $wompiData);
+        }
+
+        if ($tx->status === 'APPROVED') {
+            return redirect()->route('settings.billing')->with(
+                'success',
+                '¡Pago PSE aprobado con éxito! Tu plan o adicional ya se encuentra activo.'
+            );
+        }
+
+        if (in_array($tx->status, ['DECLINED', 'ERROR', 'VOIDED'], true)) {
+            return redirect()->route('settings.billing')->with(
+                'error',
+                'El pago PSE no fue aprobado. Puedes intentarlo nuevamente o elegir otro banco.'
+            );
+        }
+
+        return redirect()->route('settings.billing', ['pending_tx' => $tx->id]);
     }
 
     /**

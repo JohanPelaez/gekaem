@@ -34,9 +34,13 @@ class PaymentController extends Controller
             $buyAddon = null;
         }
 
+        $tenantData = $this->formatTenantData($tenant);
+
         return Inertia::render('Settings/Billing', [
-            'tenant' => $this->formatTenantData($tenant),
+            'tenant' => $tenantData,
             'isTrialExpired' => $tenant->isTrialExpired(),
+            'is_manual_renewal' => $tenantData['is_manual_renewal'],
+            'days_until_period_end' => $tenantData['days_until_period_end'],
             'billingHistory' => $this->getBillingHistory($tenant),
             'plansCatalog' => config('plans'),
             'buyAddon' => $buyAddon,
@@ -157,10 +161,14 @@ class PaymentController extends Controller
         $extraWorkflow = (int) ($tenant->extra_workflows ?? 0);
 
         $quotaSummary = $tenant->getQuotaSummary();
+        $daysUntilPeriodEnd = $tenant->current_period_ends_at !== null
+            ? (int) ceil(now()->floatDiffInDays($tenant->current_period_ends_at, false))
+            : null;
 
         return [
             'id' => $tenant->id,
             'name' => $tenant->name,
+            'phone' => $tenant->phone,
             'plan_type' => $planType,
             'plan_name' => (string) ($planConfig['name'] ?? ($planType === 'pro' ? 'Plan Profesional' : 'Plan Básico')),
             'billing_cycle' => $cycle,
@@ -173,6 +181,8 @@ class PaymentController extends Controller
             'trial_days_remaining' => $tenant->trialDaysRemaining(),
             'is_trial_expired' => $tenant->isTrialExpired(),
             'current_period_ends_at' => $tenant->current_period_ends_at?->format('d/m/Y'),
+            'is_manual_renewal' => empty($tenant->wompi_payment_source_id),
+            'days_until_period_end' => $daysUntilPeriodEnd,
             'has_payment_method' => $tenant->hasValidPaymentMethod(),
             'payment_gateway' => (string) ($tenant->payment_gateway ?? 'wompi'),
             'card_brand' => $tenant->card_brand,
@@ -228,6 +238,7 @@ class PaymentController extends Controller
                     'description' => $description,
                     'amount' => (int) $tx->amount,
                     'status' => $statusLabel,
+                    'payment_method_type' => (string) ($tx->payment_method_type ?: 'CARD'),
                     'card_brand' => $tenant->card_brand,
                     'card_last_four' => $tenant->card_last_four,
                 ];

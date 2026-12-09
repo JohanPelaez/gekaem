@@ -1,7 +1,8 @@
 <script>
-    import { Link, router } from '@inertiajs/svelte';
+    import { Link, router, page } from '@inertiajs/svelte';
     import { csrfFetch } from '../Utils/csrfFetch.js';
     import { pollBillingTransaction } from '../Utils/wompiClient.js';
+    import PsePaymentForm from './PsePaymentForm.svelte';
 
     let {
         open = false,
@@ -14,6 +15,17 @@
     let purchasing = $state(false);
     let purchaseStatusText = $state('');
     let errorMessage = $state('');
+    let paymentTab = $state('card');
+
+    let defaultPayerName = $derived(page.props.auth?.user?.name ?? '');
+    let defaultPayerPhone = $derived(page.props.auth?.tenant?.phone ?? '');
+
+    $effect(() => {
+        if (open) {
+            paymentTab = hasPaymentMethod ? 'card' : 'pse';
+            errorMessage = '';
+        }
+    });
 
     const FALLBACK_ADDONS = {
         ceo: {
@@ -296,65 +308,117 @@
                 </div>
             {/if}
 
-            <!-- Aviso y CTA Principal -->
-            {#if hasPaymentMethod}
-                <div class="space-y-3 pt-1">
-                    {#if isTrialing}
-                        <p class="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl p-2.5">
-                            ✨ Estás en periodo de prueba con tarjeta registrada en Wompi ({planQuotas?.card_brand ?? 'Tarjeta'} •••• {planQuotas?.card_last_four ?? '****'}). El cupo se activa de inmediato y su valor se sumará a tu renovación al terminar los 15 días.
-                        </p>
-                    {:else}
-                        <p class="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl p-2.5">
-                            💳 Se procesará el cobro inmediato con Wompi (PCI-DSS) en tu tarjeta {planQuotas?.card_brand ?? ''} terminada en <strong>{planQuotas?.card_last_four ?? '****'}</strong> y tu cupo quedará habilitado al instante.
-                        </p>
-                    {/if}
+            <!-- Selector de Método de Pago: Tarjeta Guardada vs PSE -->
+            <div class="space-y-4 pt-1">
+                <div class="grid grid-cols-2 gap-2 p-1 rounded-xl bg-slate-100 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D]">
+                    <button
+                        type="button"
+                        onclick={() => { paymentTab = 'card'; errorMessage = ''; }}
+                        disabled={purchasing}
+                        class="py-2 px-3 rounded-lg text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 {paymentTab === 'card'
+                            ? 'bg-white dark:bg-[#151D2C] text-[#4F46E5] dark:text-white shadow-sm border border-slate-200/80 dark:border-[#26334D]'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'}"
+                    >
+                        <span>💳</span>
+                        <span>Tarjeta Guardada</span>
+                    </button>
+                    <button
+                        type="button"
+                        onclick={() => { paymentTab = 'pse'; errorMessage = ''; }}
+                        disabled={purchasing}
+                        class="py-2 px-3 rounded-lg text-xs font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 {paymentTab === 'pse'
+                            ? 'bg-white dark:bg-[#151D2C] text-[#4F46E5] dark:text-white shadow-sm border border-slate-200/80 dark:border-[#26334D]'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'}"
+                    >
+                        <span>🏦</span>
+                        <span>Pagar ahora con PSE</span>
+                    </button>
+                </div>
 
-                    <div class="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2">
-                        <button
-                            type="button"
-                            onclick={handleClose}
-                            disabled={purchasing}
-                            class="px-4 py-2.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] transition-colors cursor-pointer"
-                        >
-                            Cancelar
-                        </button>
-                        <button
-                            type="button"
-                            onclick={handlePurchase}
-                            disabled={purchasing}
-                            class="px-5 py-2.5 rounded-xl text-xs font-extrabold bg-[#4F46E5] hover:bg-[#4338CA] text-white shadow-md shadow-[#4F46E5]/25 transition-all disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
-                        >
-                            {#if purchasing}
-                                <span class="animate-spin">⏳</span>
-                                <span>{purchaseStatusText || 'Procesando cobro seguro con Wompi...'}</span>
+                {#if paymentTab === 'card'}
+                    {#if hasPaymentMethod}
+                        <div class="space-y-3">
+                            {#if isTrialing}
+                                <p class="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl p-2.5">
+                                    ✨ Estás en periodo de prueba con tarjeta registrada en Wompi ({planQuotas?.card_brand ?? 'Tarjeta'} •••• {planQuotas?.card_last_four ?? '****'}). El cupo se activa de inmediato y su valor se sumará a tu renovación al terminar los 15 días.
+                                </p>
                             {:else}
-                                <span>💳 Comprar Adicional Ahora ({formatCOP(activePrice)} COP)</span>
+                                <p class="text-[11px] text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] rounded-xl p-2.5">
+                                    💳 Se procesará el cobro inmediato con Wompi (PCI-DSS) en tu tarjeta {planQuotas?.card_brand ?? ''} terminada en <strong>{planQuotas?.card_last_four ?? '****'}</strong> y tu cupo quedará habilitado al instante.
+                                </p>
                             {/if}
-                        </button>
+
+                            <div class="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onclick={handleClose}
+                                    disabled={purchasing}
+                                    class="px-4 py-2.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] transition-colors cursor-pointer"
+                                >
+                                    Cancelar
+                                </button>
+                                <button
+                                    type="button"
+                                    onclick={handlePurchase}
+                                    disabled={purchasing}
+                                    class="px-5 py-2.5 rounded-xl text-xs font-extrabold bg-[#4F46E5] hover:bg-[#4338CA] text-white shadow-md shadow-[#4F46E5]/25 transition-all disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
+                                >
+                                    {#if purchasing}
+                                        <span class="animate-spin">⏳</span>
+                                        <span>{purchaseStatusText || 'Procesando cobro seguro con Wompi...'}</span>
+                                    {:else}
+                                        <span>💳 Comprar Adicional Ahora ({formatCOP(activePrice)} COP)</span>
+                                    {/if}
+                                </button>
+                            </div>
+                        </div>
+                    {:else}
+                        <div class="space-y-3">
+                            <div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs font-semibold">
+                                No tienes tarjeta guardada aún. Puedes registrarla en Facturación o usar la pestaña <strong>🏦 Pagar ahora con PSE</strong> para activar tu adicional al instante sin tarjeta.
+                            </div>
+                            <div class="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2">
+                                <button
+                                    type="button"
+                                    onclick={handleClose}
+                                    class="px-4 py-2.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] transition-colors cursor-pointer"
+                                >
+                                    Cancelar
+                                </button>
+                                <Link
+                                    href={`/settings/billing?buy_addon=${normalizedType}`}
+                                    class="px-5 py-2.5 rounded-xl text-xs font-extrabold bg-[#4F46E5] hover:bg-[#4338CA] text-white shadow-md shadow-[#4F46E5]/25 transition-all flex items-center justify-center gap-1.5"
+                                >
+                                    <span>💳 Registrar Tarjeta en Wompi</span>
+                                </Link>
+                            </div>
+                        </div>
+                    {/if}
+                {:else}
+                    <div class="space-y-3">
+                        <PsePaymentForm
+                            purpose="addon"
+                            addonType={normalizedType}
+                            addonQuantity={1}
+                            billingCycle={billingCycle}
+                            amountCop={activePrice}
+                            description={addonInfo.name}
+                            defaultFullName={defaultPayerName}
+                            defaultPhone={defaultPayerPhone}
+                            onError={(msg) => { errorMessage = msg; }}
+                        />
+                        <div class="flex justify-end">
+                            <button
+                                type="button"
+                                onclick={handleClose}
+                                class="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] transition-colors cursor-pointer"
+                            >
+                                Cancelar
+                            </button>
+                        </div>
                     </div>
-                </div>
-            {:else}
-                <div class="space-y-3 pt-1">
-                    <div class="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-800 dark:text-amber-200 text-xs font-semibold">
-                        Registra tu tarjeta en Wompi (Pagos seguros PCI-DSS) para habilitar la compra de adicionales.
-                    </div>
-                    <div class="flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2">
-                        <button
-                            type="button"
-                            onclick={handleClose}
-                            class="px-4 py-2.5 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] transition-colors cursor-pointer"
-                        >
-                            Cancelar
-                        </button>
-                        <Link
-                            href={`/settings/billing?buy_addon=${normalizedType}`}
-                            class="px-5 py-2.5 rounded-xl text-xs font-extrabold bg-[#4F46E5] hover:bg-[#4338CA] text-white shadow-md shadow-[#4F46E5]/25 transition-all flex items-center justify-center gap-1.5"
-                        >
-                            <span>💳 Registrar Tarjeta en Wompi y Comprar</span>
-                        </Link>
-                    </div>
-                </div>
-            {/if}
+                {/if}
+            </div>
         </div>
     </div>
 {/if}

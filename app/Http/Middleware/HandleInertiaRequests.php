@@ -77,6 +77,7 @@ class HandleInertiaRequests extends Middleware
                     'id' => $tenant->id,
                     'name' => $tenant->name,
                     'slug' => $tenant->slug,
+                    'phone' => $tenant->phone,
                     'daily_productive_minutes' => (int) $tenant->daily_productive_minutes,
                     'daily_hours' => round(((int) $tenant->daily_productive_minutes) / 60, 1),
                     'default_buffer_percent' => (int) $tenant->default_buffer_percent,

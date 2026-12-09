@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace App\Services;
 
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use RuntimeException;
 
 class WompiService
@@ -191,6 +193,184 @@ class WompiService
         $data = data_get($response->json(), 'data');
 
         return is_array($data) ? $data : null;
+    }
+
+    /**
+     * Fetch the list of active PSE financial institutions from Wompi (cached 6 hours).
+     *
+     * @return list<array{code: string, name: string}>
+     */
+    public function getPseFinancialInstitutions(): array
+    {
+        if ($this->publicKey === '') {
+            throw new RuntimeException('La llave pública de Wompi (WOMPI_PUBLIC_KEY) no está configurada.');
+        }
+
+        $cacheKey = 'wompi_pse_banks_' . config('services.wompi.mode', 'sandbox');
+
+        /** @var list<array{code: string, name: string}> $banks */
+        $banks = Cache::remember($cacheKey, now()->addHours(6), function (): array {
+            $response = Http::timeout(20)
+                ->acceptJson()
+                ->withToken($this->publicKey)
+                ->get("{$this->baseUrl}/pse/financial_institutions");
+
+            if (!$response->successful()) {
+                $reason = $this->extractErrorMessage(
+                    $response->json(),
+                    'No fue posible consultar la lista de bancos PSE en Wompi.'
+                );
+                throw new RuntimeException($reason);
+            }
+
+            $rawList = data_get($response->json(), 'data', []);
+            if (!is_array($rawList) || $rawList === []) {
+                throw new RuntimeException('Wompi no retornó bancos disponibles para PSE en este momento.');
+            }
+
+            $mapped = [];
+            foreach ($rawList as $item) {
+                if (!is_array($item)) {
+                    continue;
+                }
+                $code = isset($item['financial_institution_code']) ? (string) $item['financial_institution_code'] : '';
+                $name = isset($item['financial_institution_name']) ? trim((string) $item['financial_institution_name']) : '';
+                if ($code !== '' && $name !== '') {
+                    $mapped[] = [
+                        'code' => $code,
+                        'name' => $name,
+                    ];
+                }
+            }
+
+            if ($mapped === []) {
+                throw new RuntimeException('Wompi no retornó entidades financieras válidas para PSE.');
+            }
+
+            return $mapped;
+        });
+
+        return $banks;
+    }
+
+    /**
+     * Create a PSE transaction in Wompi API v1.
+     *
+     * @param array{
+     *     acceptance_token: string,
+     *     accept_personal_auth: string,
+     *     amount_cop: int,
+     *     customer_email: string,
+     *     reference: string,
+     *     redirect_url: string,
+     *     user_type: int|string,
+     *     user_legal_id_type: string,
+     *     user_legal_id: string,
+     *     financial_institution_code: string,
+     *     payment_description: string,
+     *     phone_number?: string,
+     *     full_name: string
+     * } $params
+     * @return array<string, mixed>
+     */
+    public function createPseTransaction(array $params): array
+    {
+        if ($this->privateKey === '') {
+            throw new RuntimeException('La llave privada de Wompi (WOMPI_PRIVATE_KEY) no está configurada.');
+        }
+
+        $amountInCents = ((int) $params['amount_cop']) * 100;
+        $reference = (string) $params['reference'];
+        $signature = $this->generateIntegritySignature($reference, $amountInCents, 'COP');
+
+        $asciiDesc = Str::ascii((string) ($params['payment_description'] ?? 'Pago gipPyme'));
+        $cleanDescription = trim((string) preg_replace('/[^A-Za-z0-9 \-]/', '', $asciiDesc));
+        $cleanDescription = trim((string) preg_replace('/\s+/', ' ', $cleanDescription));
+        if ($cleanDescription === '') {
+            $cleanDescription = 'Pago gipPyme';
+        }
+        $cleanDescription = substr($cleanDescription, 0, 50);
+
+        $response = Http::timeout(25)
+            ->acceptJson()
+            ->withToken($this->privateKey)
+            ->post("{$this->baseUrl}/transactions", [
+                'acceptance_token' => (string) $params['acceptance_token'],
+                'accept_personal_auth' => (string) $params['accept_personal_auth'],
+                'amount_in_cents' => $amountInCents,
+                'currency' => 'COP',
+                'signature' => $signature,
+                'customer_email' => (string) $params['customer_email'],
+                'reference' => $reference,
+                'redirect_url' => (string) $params['redirect_url'],
+                'payment_method' => [
+                    'type' => 'PSE',
+                    'user_type' => (int) $params['user_type'],
+                    'user_legal_id_type' => (string) $params['user_legal_id_type'],
+                    'user_legal_id' => (string) preg_replace('/[^0-9A-Za-z]/', '', (string) $params['user_legal_id']),
+                    'financial_institution_code' => (string) $params['financial_institution_code'],
+                    'payment_description' => $cleanDescription,
+                ],
+                'customer_data' => [
+                    'phone_number' => (string) preg_replace('/\D/', '', (string) ($params['phone_number'] ?? '')),
+                    'full_name' => trim((string) $params['full_name']),
+                ],
+            ]);
+
+        if (!$response->successful()) {
+            $reason = $this->extractErrorMessage($response->json(), 'No fue posible iniciar la transacción PSE en Wompi.');
+            throw new RuntimeException($reason);
+        }
+
+        $data = data_get($response->json(), 'data', []);
+
+        if (!is_array($data) || empty($data['id'])) {
+            throw new RuntimeException('Wompi no retornó el identificador de la transacción PSE.');
+        }
+
+        return $data;
+    }
+
+    /**
+     * Resolve the asynchronous ACH redirect URL for a newly created PSE transaction.
+     *
+     * @param array<string, mixed>|null $initialData
+     */
+    public function resolvePseAsyncPaymentUrl(
+        string $wompiTransactionId,
+        ?array $initialData = null,
+        int $maxAttempts = 8
+    ): ?string {
+        $initialUrl = data_get($initialData, 'payment_method.extra.async_payment_url');
+        if (is_string($initialUrl) && trim($initialUrl) !== '') {
+            return trim($initialUrl);
+        }
+
+        $initialStatus = strtoupper((string) data_get($initialData, 'status', ''));
+        if (in_array($initialStatus, ['ERROR', 'DECLINED', 'VOIDED'], true)) {
+            return null;
+        }
+
+        for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+            usleep(800_000);
+
+            $txData = $this->getTransaction($wompiTransactionId);
+            if ($txData === null) {
+                continue;
+            }
+
+            $asyncUrl = data_get($txData, 'payment_method.extra.async_payment_url');
+            if (is_string($asyncUrl) && trim($asyncUrl) !== '') {
+                return trim($asyncUrl);
+            }
+
+            $status = strtoupper((string) ($txData['status'] ?? ''));
+            if (in_array($status, ['ERROR', 'DECLINED', 'VOIDED'], true)) {
+                return null;
+            }
+        }
+
+        return null;
     }
 
     /**
