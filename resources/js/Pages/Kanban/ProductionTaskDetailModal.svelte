@@ -3,6 +3,7 @@
     import { fade, scale } from 'svelte/transition';
     import JsBarcode from 'jsbarcode';
     import { downloadBarcodeAsPng, validateBarcodeForFormat } from '../../Utils/barcodeHelper.js';
+    import { getTaskProductName, getTaskVariantSummary, getTaskFullLabel } from '../../Utils/taskDisplay.js';
 
     let {
         isOpen = false,
@@ -27,20 +28,17 @@
         return stages.find(s => s.id === task.current_stage_id) || task.current_stage || task.currentStage;
     });
 
-    // Producto base y variante
+    // Producto base y variante (compatible con tareas Just-in-Time y legadas)
     let variant = $derived(task?.product_variant || task?.productVariant);
-    let product = $derived(variant?.product);
+    let product = $derived(task?.product || variant?.product);
     let productType = $derived(product?.product_type || product?.productType);
+    let taskProductName = $derived(getTaskProductName(task));
+    let taskVariantSummary = $derived(getTaskVariantSummary(task));
 
     // Código de barras, formato y nombre para descarga
     let barcodeValue = $derived(variant?.barcode || product?.barcode || '');
     let barcodeFormat = $derived(product?.barcode_format || 'CODE128');
-    let barcodeProductName = $derived.by(() => {
-        if (variant?.name_label && variant?.name_label !== product?.name) {
-            return `${product?.name ?? ''} (${variant.name_label})`;
-        }
-        return product?.name ?? task?.item_name_snapshot ?? 'Producto';
-    });
+    let barcodeProductName = $derived(getTaskFullLabel(task));
 
     // Renderizar código de barras con JsBarcode sobre el SVG
     $effect(() => {
@@ -91,8 +89,14 @@
         downloadBarcodeAsPng(barcodeValue, barcodeFormat, barcodeProductName);
     }
 
-    // Atributos y opciones de la variante
+    // Atributos y opciones seleccionados en el pedido (snapshot inmutable o variante legada)
     let attributeOptions = $derived.by(() => {
+        if (Array.isArray(task?.selected_attributes) && task.selected_attributes.length > 0) {
+            return task.selected_attributes.map((a) => ({
+                attribute: { name: a.attribute_name || 'Atributo' },
+                value: a.option_value || '',
+            }));
+        }
         return variant?.attribute_options || variant?.attributeOptions || [];
     });
 
@@ -190,14 +194,14 @@
                         {/if}
                     </div>
 
-                    <h2 id="task-detail-modal-title" class="text-xl font-bold text-slate-900 dark:text-white tracking-tight truncate" title={task.item_name_snapshot}>
-                        {product?.name ?? task.item_name_snapshot}
+                    <h2 id="task-detail-modal-title" class="text-xl font-bold text-slate-900 dark:text-white tracking-tight truncate" title={barcodeProductName}>
+                        {taskProductName}
                     </h2>
 
-                    {#if variant?.name_label && variant?.name_label !== product?.name}
-                        <p class="text-xs text-sky-600 dark:text-sky-400 font-medium">
-                            Variante: <span class="font-bold text-slate-800 dark:text-slate-200">{variant.name_label}</span>
-                        </p>
+                    {#if taskVariantSummary}
+                        <span class="inline-block px-2.5 py-0.5 rounded-lg text-xs font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-500/30">
+                            {taskVariantSummary}
+                        </span>
                     {/if}
                 </div>
 

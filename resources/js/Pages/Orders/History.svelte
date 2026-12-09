@@ -3,6 +3,7 @@
     import { Link, router } from '@inertiajs/svelte';
     import AppLayout from '../../Layouts/AppLayout.svelte';
     import OrderPaymentsManager from '../../Components/OrderPaymentsManager.svelte';
+    import { getTaskProductName, getTaskVariantSummary, getTaskFullLabel } from '../../Utils/taskDisplay.js';
     import { csrfFetch } from '../../Utils/csrfFetch.js';
 
     let {
@@ -491,13 +492,22 @@
                                     <td class="p-4 align-top max-w-xs">
                                         <div class="space-y-1">
                                             {#each tasks.slice(0, 3) as task (task.id)}
+                                                {@const histTaskName = getTaskProductName(task)}
+                                                {@const histTaskSummary = getTaskVariantSummary(task)}
                                                 <div class="flex items-start gap-1.5 text-xs">
                                                     <span class="font-mono font-bold text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-1.5 py-0.2 rounded shrink-0 text-[11px]">
                                                         {Math.round(Number(task.quantity))}x
                                                     </span>
-                                                    <span class="text-slate-700 dark:text-slate-300 line-clamp-1" title={task.item_name_snapshot}>
-                                                        {task.item_name_snapshot}
-                                                    </span>
+                                                    <div class="min-w-0">
+                                                        <span class="text-slate-700 dark:text-slate-300 line-clamp-1 font-medium" title={getTaskFullLabel(task)}>
+                                                            {histTaskName}
+                                                        </span>
+                                                        {#if histTaskSummary}
+                                                            <span class="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                                                                {histTaskSummary}
+                                                            </span>
+                                                        {/if}
+                                                    </div>
                                                 </div>
                                             {/each}
                                             {#if tasks.length > 3}
@@ -620,11 +630,18 @@
 
                         <div class="space-y-1 pt-2 border-t border-slate-100 dark:border-[#26334D]/60">
                             {#each tasks.slice(0, 3) as task (task.id)}
-                                <div class="flex items-center gap-1.5 text-xs">
+                                {@const mTaskName = getTaskProductName(task)}
+                                {@const mTaskSummary = getTaskVariantSummary(task)}
+                                <div class="flex flex-wrap items-center gap-1.5 text-xs">
                                     <span class="font-mono font-bold text-[11px] bg-slate-100 dark:bg-slate-800 px-1.5 rounded text-slate-900 dark:text-white">
                                         {Math.round(Number(task.quantity))}x
                                     </span>
-                                    <span class="text-slate-700 dark:text-slate-300 truncate">{task.item_name_snapshot}</span>
+                                    <span class="text-slate-700 dark:text-slate-300 font-medium truncate">{mTaskName}</span>
+                                    {#if mTaskSummary}
+                                        <span class="px-1.5 py-0.2 rounded text-[9px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                                            {mTaskSummary}
+                                        </span>
+                                    {/if}
                                 </div>
                             {/each}
                             {#if tasks.length > 3}

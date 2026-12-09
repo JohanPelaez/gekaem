@@ -43,15 +43,23 @@ class MoveProductionTaskAction
 
             // Descontar materia prima si entra a in_progress o done y aún no se ha consumido
             if (in_array($targetStage->stage_category, ['in_progress', 'done'], true) && !$task->materials_consumed) {
-                $variant = $task->productVariant()->with('product')->first();
+                $variant = $task->product_variant_id
+                    ? $task->productVariant()->with('product')->first()
+                    : null;
+                $resolvedProductId = $task->product_id ?? $variant?->product_id;
 
-                if ($variant !== null) {
-                    $requirements = ProductMaterialRequirement::where(function ($query) use ($variant): void {
-                        $query->where('product_variant_id', $variant->id)
-                            ->orWhere(function ($sub) use ($variant): void {
-                                $sub->where('product_id', $variant->product_id)
-                                    ->whereNull('product_variant_id');
-                            });
+                if ($resolvedProductId !== null) {
+                    $requirements = ProductMaterialRequirement::where(function ($query) use ($resolvedProductId, $variant): void {
+                        if ($variant !== null) {
+                            $query->where('product_variant_id', $variant->id)
+                                ->orWhere(function ($sub) use ($resolvedProductId): void {
+                                    $sub->where('product_id', $resolvedProductId)
+                                        ->whereNull('product_variant_id');
+                                });
+                        } else {
+                            $query->where('product_id', $resolvedProductId)
+                                ->whereNull('product_variant_id');
+                        }
                     })->get();
 
                     foreach ($requirements as $req) {

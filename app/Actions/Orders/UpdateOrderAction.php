@@ -6,6 +6,7 @@ namespace App\Actions\Orders;
 
 use App\Models\Customer;
 use App\Models\Order;
+use App\Models\Product;
 use App\Models\ProductMaterialRequirement;
 use App\Models\ProductVariant;
 use App\Models\ProductionTask;
@@ -20,7 +21,8 @@ use InvalidArgumentException;
 class UpdateOrderAction
 {
     public function __construct(
-        protected PredictDeliveryDateAction $predictDeliveryDateAction
+        protected PredictDeliveryDateAction $predictDeliveryDateAction,
+        protected ResolveOrderItemAttributesAction $resolveItemAttributesAction
     ) {}
 
     /**
@@ -75,25 +77,59 @@ class UpdateOrderAction
                     continue;
                 }
 
-                $variantId = (int) $item['product_variant_id'];
+                $variant = null;
+                $product = null;
 
-                /** @var ProductVariant $variant */
-                $variant = ProductVariant::withoutGlobalScope('tenant')
-                    ->with(['product.workflow.stages'])
-                    ->findOrFail($variantId);
-                $product = $variant->product;
+                if (!empty($item['product_id'])) {
+                    /** @var Product $product */
+                    $product = Product::withoutGlobalScope('tenant')
+                        ->where('tenant_id', $tenant->id)
+                        ->with(['workflow.stages', 'attributeConfigs.attribute', 'optionConfigs.option'])
+                        ->findOrFail((int) $item['product_id']);
+                }
+
+                if (!empty($item['product_variant_id'])) {
+                    /** @var ProductVariant $variant */
+                    $variant = ProductVariant::withoutGlobalScope('tenant')
+                        ->with(['product.workflow.stages', 'product.attributeConfigs.attribute', 'product.optionConfigs.option'])
+                        ->findOrFail((int) $item['product_variant_id']);
+                    $product = $product ?? $variant->product;
+                }
+
+                if ($product === null) {
+                    throw new InvalidArgumentException('Cada renglón del pedido debe especificar un producto válido.');
+                }
+
+                $attrResult = $this->resolveItemAttributesAction->execute(
+                    $product,
+                    isset($item['selected_attributes']) && is_array($item['selected_attributes'])
+                        ? $item['selected_attributes']
+                        : null
+                );
+
+                $variantSummary = $attrResult['variant_summary'];
+                if ($variantSummary === null && $variant !== null) {
+                    $lbl = trim((string) $variant->name_label);
+                    if ($lbl !== '' && mb_strtolower($lbl) !== 'estándar' && mb_strtolower($lbl) !== 'estandar') {
+                        $variantSummary = mb_substr($lbl, 0, 255);
+                    }
+                }
+
+                $suggestedPrice = $variant !== null && $variant->price_override !== null
+                    ? (float) $variant->price_override
+                    : max(0.0, (float) $product->base_price + (float) $attrResult['price_adjustment_total']);
 
                 $unitPrice = isset($item['unit_price']) && is_numeric($item['unit_price']) && (float) $item['unit_price'] >= 0
                     ? (float) $item['unit_price']
-                    : ($variant->price_override !== null ? (float) $variant->price_override : (float) $product->base_price);
+                    : $suggestedPrice;
 
                 $discount = max(0.0, min(100.0, (float) ($item['discount_percentage'] ?? 0.0)));
                 $lineTotal = $quantity * $unitPrice * (1.0 - ($discount / 100.0));
                 $totalAmount += $lineTotal;
 
-                $unitMinutes = (int) $product->base_production_minutes + (int) $variant->production_minutes_delta;
+                $unitMinutes = (int) $product->base_production_minutes + (int) ($variant?->production_minutes_delta ?? 0);
                 $estimatedMinutes = (int) ceil($unitMinutes * $quantity);
-                $itemNameSnapshot = mb_substr("{$product->name} - {$variant->name_label}", 0, 150);
+                $itemNameSnapshot = mb_substr($product->name, 0, 150);
 
                 // Buscar tarea existente: primero por task.id explícito si fue enviado
                 $existingTask = null;
@@ -101,8 +137,14 @@ class UpdateOrderAction
                     $existingTask = $unusedTasks->get((int) $item['id']);
                     $unusedTasks->forget((int) $item['id']);
                 } else {
-                    // Si no trajo id o ya fue usado, buscar por variantId no utilizado aún
-                    $matchedId = $unusedTasks->search(fn ($t) => (int) $t->product_variant_id === $variantId);
+                    $matchedId = $unusedTasks->search(function ($t) use ($product, $variant, $variantSummary): bool {
+                        if ($variant !== null && (int) $t->product_variant_id === (int) $variant->id) {
+                            return true;
+                        }
+
+                        return (int) $t->product_id === (int) $product->id
+                            && ($t->variant_summary ?? null) === $variantSummary;
+                    });
                     if ($matchedId !== false) {
                         $existingTask = $unusedTasks->get($matchedId);
                         $unusedTasks->forget($matchedId);
@@ -114,9 +156,12 @@ class UpdateOrderAction
                     $qtyDelta = $quantity - $oldQuantity;
 
                     // Mantener intacto current_stage_id para preservar avance en Kanban
-                    $existingTask->product_variant_id = $variantId;
+                    $existingTask->product_id = $product->id;
+                    $existingTask->product_variant_id = $variant?->id;
                     $existingTask->workflow_id = $product->workflow_id;
                     $existingTask->item_name_snapshot = $itemNameSnapshot;
+                    $existingTask->selected_attributes = $attrResult['selected_attributes'];
+                    $existingTask->variant_summary = $variantSummary;
                     $existingTask->quantity = $quantity;
                     $existingTask->unit_price = $unitPrice;
                     $existingTask->discount_percentage = $discount;
@@ -127,12 +172,17 @@ class UpdateOrderAction
 
                     // Ajustar reserva de materias primas si los materiales aún no fueron consumidos
                     if (!$existingTask->materials_consumed && abs($qtyDelta) > 0.0001) {
-                        $requirements = ProductMaterialRequirement::where(function ($query) use ($variant): void {
-                            $query->where('product_variant_id', $variant->id)
-                                ->orWhere(function ($sub) use ($variant): void {
-                                    $sub->where('product_id', $variant->product_id)
-                                        ->whereNull('product_variant_id');
-                                });
+                        $requirements = ProductMaterialRequirement::where(function ($query) use ($product, $variant): void {
+                            if ($variant !== null) {
+                                $query->where('product_variant_id', $variant->id)
+                                    ->orWhere(function ($sub) use ($product): void {
+                                        $sub->where('product_id', $product->id)
+                                            ->whereNull('product_variant_id');
+                                    });
+                            } else {
+                                $query->where('product_id', $product->id)
+                                    ->whereNull('product_variant_id');
+                            }
                         })->get();
 
                         foreach ($requirements as $req) {
@@ -172,10 +222,13 @@ class UpdateOrderAction
                     $newTask = ProductionTask::withoutGlobalScope('tenant')->create([
                         'tenant_id' => $tenant->id,
                         'order_id' => $order->id,
-                        'product_variant_id' => $variant->id,
+                        'product_id' => $product->id,
+                        'product_variant_id' => $variant?->id,
                         'workflow_id' => $product->workflow_id,
                         'current_stage_id' => $initialStage->id,
                         'item_name_snapshot' => $itemNameSnapshot,
+                        'selected_attributes' => $attrResult['selected_attributes'],
+                        'variant_summary' => $variantSummary,
                         'quantity' => $quantity,
                         'unit_price' => $unitPrice,
                         'discount_percentage' => $discount,
@@ -189,12 +242,17 @@ class UpdateOrderAction
                     $retainedTaskIds[] = $newTask->id;
 
                     // Reservar stock de materias primas para la nueva tarea
-                    $requirements = ProductMaterialRequirement::where(function ($query) use ($variant): void {
-                        $query->where('product_variant_id', $variant->id)
-                            ->orWhere(function ($sub) use ($variant): void {
-                                $sub->where('product_id', $variant->product_id)
-                                    ->whereNull('product_variant_id');
-                            });
+                    $requirements = ProductMaterialRequirement::where(function ($query) use ($product, $variant): void {
+                        if ($variant !== null) {
+                            $query->where('product_variant_id', $variant->id)
+                                ->orWhere(function ($sub) use ($product): void {
+                                    $sub->where('product_id', $product->id)
+                                        ->whereNull('product_variant_id');
+                                });
+                        } else {
+                            $query->where('product_id', $product->id)
+                                ->whereNull('product_variant_id');
+                        }
                     })->get();
 
                     foreach ($requirements as $req) {
@@ -222,15 +280,23 @@ class UpdateOrderAction
 
             foreach ($tasksToRemove as $task) {
                 /** @var ProductVariant|null $variant */
-                $variant = ProductVariant::withoutGlobalScope('tenant')->find($task->product_variant_id);
+                $variant = $task->product_variant_id
+                    ? ProductVariant::withoutGlobalScope('tenant')->find($task->product_variant_id)
+                    : null;
+                $resolvedProductId = $task->product_id ?? $variant?->product_id;
 
-                if ($variant !== null) {
-                    $requirements = ProductMaterialRequirement::where(function ($query) use ($variant): void {
-                        $query->where('product_variant_id', $variant->id)
-                            ->orWhere(function ($sub) use ($variant): void {
-                                $sub->where('product_id', $variant->product_id)
-                                    ->whereNull('product_variant_id');
-                            });
+                if ($resolvedProductId !== null) {
+                    $requirements = ProductMaterialRequirement::where(function ($query) use ($resolvedProductId, $variant): void {
+                        if ($variant !== null) {
+                            $query->where('product_variant_id', $variant->id)
+                                ->orWhere(function ($sub) use ($resolvedProductId): void {
+                                    $sub->where('product_id', $resolvedProductId)
+                                        ->whereNull('product_variant_id');
+                                });
+                        } else {
+                            $query->where('product_id', $resolvedProductId)
+                                ->whereNull('product_variant_id');
+                        }
                     })->get();
 
                     foreach ($requirements as $req) {

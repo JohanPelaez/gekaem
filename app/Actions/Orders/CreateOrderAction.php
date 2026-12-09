@@ -6,6 +6,7 @@ namespace App\Actions\Orders;
 
 use App\Models\Customer;
 use App\Models\Order;
+use App\Models\Product;
 use App\Models\ProductMaterialRequirement;
 use App\Models\ProductVariant;
 use App\Models\ProductionTask;
@@ -19,7 +20,8 @@ use InvalidArgumentException;
 class CreateOrderAction
 {
     public function __construct(
-        protected PredictDeliveryDateAction $predictDeliveryDateAction
+        protected PredictDeliveryDateAction $predictDeliveryDateAction,
+        protected ResolveOrderItemAttributesAction $resolveItemAttributesAction
     ) {}
 
     /**
@@ -68,30 +70,67 @@ class CreateOrderAction
             $itemsData = [];
 
             foreach ($data['items'] as $item) {
-                $variantId = (int) $item['product_variant_id'];
                 $quantity = (float) $item['quantity'];
 
                 if ($quantity <= 0) {
                     continue;
                 }
 
-                /** @var ProductVariant $variant */
-                $variant = ProductVariant::withoutGlobalScope('tenant')
-                    ->with(['product.workflow.stages'])
-                    ->findOrFail($variantId);
+                $variant = null;
+                $product = null;
+
+                if (!empty($item['product_id'])) {
+                    /** @var Product $product */
+                    $product = Product::withoutGlobalScope('tenant')
+                        ->where('tenant_id', $tenant->id)
+                        ->with(['workflow.stages', 'attributeConfigs.attribute', 'optionConfigs.option'])
+                        ->findOrFail((int) $item['product_id']);
+                }
+
+                if (!empty($item['product_variant_id'])) {
+                    /** @var ProductVariant $variant */
+                    $variant = ProductVariant::withoutGlobalScope('tenant')
+                        ->with(['product.workflow.stages', 'product.attributeConfigs.attribute', 'product.optionConfigs.option'])
+                        ->findOrFail((int) $item['product_variant_id']);
+                    $product = $product ?? $variant->product;
+                }
+
+                if ($product === null) {
+                    throw new InvalidArgumentException('Cada renglón del pedido debe especificar un producto válido.');
+                }
+
+                $attrResult = $this->resolveItemAttributesAction->execute(
+                    $product,
+                    isset($item['selected_attributes']) && is_array($item['selected_attributes'])
+                        ? $item['selected_attributes']
+                        : null
+                );
+
+                $variantSummary = $attrResult['variant_summary'];
+                if ($variantSummary === null && $variant !== null) {
+                    $lbl = trim((string) $variant->name_label);
+                    if ($lbl !== '' && mb_strtolower($lbl) !== 'estándar' && mb_strtolower($lbl) !== 'estandar') {
+                        $variantSummary = mb_substr($lbl, 0, 255);
+                    }
+                }
+
+                $suggestedPrice = $variant !== null && $variant->price_override !== null
+                    ? (float) $variant->price_override
+                    : max(0.0, (float) $product->base_price + (float) $attrResult['price_adjustment_total']);
 
                 $unitPrice = isset($item['unit_price']) && is_numeric($item['unit_price']) && (float) $item['unit_price'] >= 0
                     ? (float) $item['unit_price']
-                    : ($variant->price_override !== null
-                        ? (float) $variant->price_override
-                        : (float) $variant->product->base_price);
+                    : $suggestedPrice;
 
                 $discount = max(0.0, min(100.0, (float) ($item['discount_percentage'] ?? 0.0)));
                 $lineTotal = $quantity * $unitPrice * (1.0 - ($discount / 100.0));
 
                 $totalAmount += $lineTotal;
                 $itemsData[] = [
+                    'product' => $product,
                     'variant' => $variant,
+                    'selected_attributes' => $attrResult['selected_attributes'],
+                    'variant_summary' => $variantSummary,
                     'quantity' => $quantity,
                     'unit_price' => $unitPrice,
                     'discount_percentage' => $discount,
@@ -148,11 +187,12 @@ class CreateOrderAction
                 'notes' => $data['notes'] ?? null,
             ]);
 
-            // 5. Crear las tareas de Kanban para cada producto/variante
+            // 5. Crear las tareas de Kanban para cada producto
             foreach ($itemsData as $entry) {
-                /** @var ProductVariant $variant */
+                /** @var Product $product */
+                $product = $entry['product'];
+                /** @var ProductVariant|null $variant */
                 $variant = $entry['variant'];
-                $product = $variant->product;
                 $quantity = $entry['quantity'];
                 $unitPrice = $entry['unit_price'];
 
@@ -183,7 +223,7 @@ class CreateOrderAction
                     }
                 }
 
-                $unitMinutes = (int) $product->base_production_minutes + (int) $variant->production_minutes_delta;
+                $unitMinutes = (int) $product->base_production_minutes + (int) ($variant?->production_minutes_delta ?? 0);
                 $estimatedMinutes = (int) ceil($unitMinutes * $quantity);
 
                 // Posición de la columna en la etapa inicial
@@ -192,15 +232,18 @@ class CreateOrderAction
                     ->where('current_stage_id', $initialStage->id)
                     ->max('column_position');
 
-                $itemNameSnapshot = "{$product->name} - {$variant->name_label}";
+                $itemNameSnapshot = mb_substr($product->name, 0, 150);
 
                 $task = ProductionTask::withoutGlobalScope('tenant')->create([
                     'tenant_id' => $tenant->id,
                     'order_id' => $order->id,
-                    'product_variant_id' => $variant->id,
+                    'product_id' => $product->id,
+                    'product_variant_id' => $variant?->id,
                     'workflow_id' => $product->workflow_id,
                     'current_stage_id' => $initialStage->id,
-                    'item_name_snapshot' => mb_substr($itemNameSnapshot, 0, 150),
+                    'item_name_snapshot' => $itemNameSnapshot,
+                    'selected_attributes' => $entry['selected_attributes'],
+                    'variant_summary' => $entry['variant_summary'],
                     'quantity' => $quantity,
                     'unit_price' => $unitPrice,
                     'discount_percentage' => $entry['discount_percentage'] ?? 0,
@@ -212,12 +255,17 @@ class CreateOrderAction
                 ]);
 
                 // 6. Reservar stock en materias primas según BOM
-                $requirements = ProductMaterialRequirement::where(function ($query) use ($variant): void {
-                    $query->where('product_variant_id', $variant->id)
-                        ->orWhere(function ($sub) use ($variant): void {
-                            $sub->where('product_id', $variant->product_id)
-                                ->whereNull('product_variant_id');
-                        });
+                $requirements = ProductMaterialRequirement::where(function ($query) use ($product, $variant): void {
+                    if ($variant !== null) {
+                        $query->where('product_variant_id', $variant->id)
+                            ->orWhere(function ($sub) use ($product): void {
+                                $sub->where('product_id', $product->id)
+                                    ->whereNull('product_variant_id');
+                            });
+                    } else {
+                        $query->where('product_id', $product->id)
+                            ->whereNull('product_variant_id');
+                    }
                 })->get();
 
                 foreach ($requirements as $req) {

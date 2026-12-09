@@ -528,8 +528,7 @@
                     Catálogo de Productos
                 </h1>
                 <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                    Productos maestros, recetas de materiales (BOM) y variantes
-                    ortogonales.
+                    Productos base, recetas de materiales (BOM) y atributos configurables para pedidos.
                 </p>
             </div>
             <div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -582,7 +581,7 @@
                     ? 'bg-[#4F46E5] text-white shadow-sm'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800'}"
             >
-                Productos y Variantes ({products.total ?? 0})
+                Productos Base ({products.total ?? 0})
             </button>
             <button
                 type="button"
@@ -739,8 +738,8 @@
                                         >
                                     {/if}
                                     <th
-                                        class="py-2.5 px-3 text-center whitespace-nowrap"
-                                        >Variantes</th
+                                        class="py-2.5 px-3 text-left whitespace-nowrap"
+                                        >Atributos</th
                                     >
                                     <th
                                         class="py-2.5 px-3 text-right whitespace-nowrap"
@@ -755,6 +754,7 @@
                                     {@const isExpanded = expandedRows.has(
                                         prod.id,
                                     )}
+                                    {@const configuredAttrs = prod.configured_attributes || prod.configuredAttributes || []}
                                     <tr
                                         class="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors {isExpanded
                                             ? 'bg-slate-50/50 dark:bg-slate-800/30'
@@ -872,18 +872,27 @@
                                                 )}
                                             </td>
                                         {/if}
-                                        <!-- Variantes -->
+                                        <!-- Atributos Configurados -->
                                         <td
-                                            class="py-2.5 px-3 whitespace-nowrap text-center"
+                                            class="py-2.5 px-3 whitespace-nowrap"
                                         >
-                                            <span
-                                                class="px-2 py-0.5 rounded-full font-mono font-bold text-[11px] {prod
-                                                    .variants?.length > 1
-                                                    ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30'
-                                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700'}"
-                                            >
-                                                {prod.variants?.length ?? 0}
-                                            </span>
+                                            {#if configuredAttrs.length > 0}
+                                                <div class="flex flex-wrap items-center gap-1">
+                                                    {#each configuredAttrs as attrCfg}
+                                                        <span
+                                                            class="px-2 py-0.5 rounded-full font-semibold text-[10px] bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-500/30"
+                                                        >
+                                                            {attrCfg.name} ({(attrCfg.enabled_options || []).length})
+                                                        </span>
+                                                    {/each}
+                                                </div>
+                                            {:else}
+                                                <span
+                                                    class="px-2 py-0.5 rounded-full text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700"
+                                                >
+                                                    Sin atributos
+                                                </span>
+                                            {/if}
                                         </td>
                                         <!-- Acciones -->
                                         <td
@@ -1118,7 +1127,7 @@
                                                         </div>
                                                     </div>
 
-                                                    <!-- Columna 3: Variantes Ortogonales -->
+                                                    <!-- Columna 3: Atributos Configurados -->
                                                     <div
                                                         class="p-4 bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] rounded-2xl space-y-2 shadow-sm"
                                                     >
@@ -1128,72 +1137,44 @@
                                                             <span
                                                                 class="text-[10px] uppercase font-bold text-[#64748B] dark:text-slate-400 tracking-wider"
                                                             >
-                                                                Variantes
-                                                                Activas ({prod
-                                                                    .variants
-                                                                    ?.length ??
-                                                                    0})
+                                                                Atributos Configurados ({configuredAttrs.length})
                                                             </span>
                                                         </div>
                                                         <div
-                                                            class="space-y-1.5 max-h-48 overflow-y-auto"
+                                                            class="space-y-2 max-h-48 overflow-y-auto"
                                                         >
-                                                            {#each prod.variants ?? [] as variant}
+                                                            {#each configuredAttrs as attrCfg}
                                                                 <div
-                                                                    class="flex items-center justify-between p-2 rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] text-xs"
+                                                                    class="p-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] space-y-1.5 text-xs"
                                                                 >
-                                                                    <div>
-                                                                        <span
-                                                                            class="font-bold text-slate-800 dark:text-slate-200 block"
-                                                                            >{variant.name_label}</span
-                                                                        >
-                                                                        {#if variant.sku}
-                                                                            <span
-                                                                                class="font-mono text-[10px] text-slate-400 dark:text-slate-500"
-                                                                                >SKU:
-                                                                                {variant.sku}</span
-                                                                            >
-                                                                        {/if}
+                                                                    <div class="flex items-center justify-between">
+                                                                        <span class="font-bold text-slate-800 dark:text-slate-200">
+                                                                            {attrCfg.name}
+                                                                        </span>
+                                                                        <span class="text-[10px] text-slate-400 font-mono">
+                                                                            {(attrCfg.enabled_options || []).length} opc.
+                                                                        </span>
                                                                     </div>
-                                                                    <div
-                                                                        class="text-right"
-                                                                    >
-                                                                        {#if hasFinancialAccess}
-                                                                            {#if variant.price_override}
-                                                                                <span
-                                                                                    class="font-mono font-bold text-emerald-600 dark:text-emerald-400 block"
-                                                                                    >{formatCurrency(
-                                                                                        variant.price_override,
-                                                                                    )}</span
-                                                                                >
-                                                                            {:else}
-                                                                                <span
-                                                                                    class="font-mono text-slate-500 dark:text-slate-400 block"
-                                                                                    >{formatCurrency(
-                                                                                        prod.base_price,
-                                                                                    )}</span
-                                                                                >
-                                                                            {/if}
-                                                                        {/if}
-                                                                        {#if variant.production_minutes_delta}
+                                                                    <div class="flex flex-wrap gap-1">
+                                                                        {#each attrCfg.enabled_options || [] as opt}
                                                                             <span
-                                                                                class="font-mono text-[10px] text-amber-600 dark:text-amber-300"
+                                                                                class="px-2 py-0.5 rounded-md text-[10px] font-medium bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
                                                                             >
-                                                                                {variant.production_minutes_delta >
-                                                                                0
-                                                                                    ? "+"
-                                                                                    : ""}{variant.production_minutes_delta}m
+                                                                                {opt.value}
+                                                                                {#if hasFinancialAccess && Number(opt.price_adjustment || 0) !== 0}
+                                                                                    <strong class="ml-0.5 text-emerald-600 dark:text-emerald-400 font-mono">
+                                                                                        ({Number(opt.price_adjustment) > 0 ? '+' : ''}{formatCurrency(opt.price_adjustment)})
+                                                                                    </strong>
+                                                                                {/if}
                                                                             </span>
-                                                                        {/if}
+                                                                        {/each}
                                                                     </div>
                                                                 </div>
                                                             {:else}
                                                                 <div
                                                                     class="text-slate-400 dark:text-slate-500 text-xs italic py-2"
                                                                 >
-                                                                    Variante
-                                                                    única
-                                                                    estándar.
+                                                                    Producto base único (sin atributos configurados).
                                                                 </div>
                                                             {/each}
                                                         </div>
@@ -1224,6 +1205,7 @@
                     class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5"
                 >
                     {#each localProducts as prod (prod.id)}
+                        {@const cardAttrs = prod.configured_attributes || prod.configuredAttributes || []}
                         <div
                             class="bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] rounded-2xl p-5 flex flex-col justify-between shadow-sm group hover:border-[#4F46E5] dark:hover:border-[#06B6D4] transition"
                         >
@@ -1347,33 +1329,28 @@
                                     </div>
                                 </div>
 
-                                <!-- Variantes Generadas -->
+                                <!-- Atributos Configurados -->
                                 <div class="mt-3">
                                     <span
                                         class="text-[11px] font-bold text-[#64748B] dark:text-slate-400 uppercase tracking-wider block mb-1.5"
                                     >
-                                        Variantes ({prod.variants?.length ??
-                                            0}):
+                                        Atributos ({cardAttrs.length}):
                                     </span>
-                                    <div
-                                        class="flex flex-wrap gap-1 max-h-24 overflow-y-auto"
-                                    >
-                                        {#each prod.variants ?? [] as variant}
-                                            <span
-                                                class="text-[10px] px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 font-mono"
-                                            >
-                                                {variant.name_label}
-                                                {#if hasFinancialAccess && variant.price_override}
-                                                    <strong
-                                                        class="text-emerald-600 dark:text-emerald-400 font-sans"
-                                                        >({formatCurrency(
-                                                            variant.price_override,
-                                                        )})</strong
-                                                    >
-                                                {/if}
-                                            </span>
-                                        {/each}
-                                    </div>
+                                    {#if cardAttrs.length > 0}
+                                        <div class="flex flex-wrap gap-1.5">
+                                            {#each cardAttrs as attrCfg}
+                                                <span
+                                                    class="text-[10px] px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-500/30 font-semibold"
+                                                >
+                                                    {attrCfg.name} ({(attrCfg.enabled_options || []).length})
+                                                </span>
+                                            {/each}
+                                        </div>
+                                    {:else}
+                                        <span class="text-[10px] text-slate-400 dark:text-slate-500 italic">
+                                            Producto único sin atributos
+                                        </span>
+                                    {/if}
                                 </div>
 
                                 <!-- Receta BOM -->

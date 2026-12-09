@@ -5,6 +5,7 @@
     import ViewToggle from '../../Components/ViewToggle.svelte';
     import CurrencyInput from '../../Components/CurrencyInput.svelte';
     import OrderFormModal from '../../Components/OrderFormModal.svelte';
+    import { getTaskProductName, getTaskVariantSummary } from '../../Utils/taskDisplay.js';
     import OrderPaymentsManager from '../../Components/OrderPaymentsManager.svelte';
     import ConfirmTrashModal from '../../Components/ConfirmTrashModal.svelte';
     import ShippingGuideModal from '../../Components/ShippingGuideModal.svelte';
@@ -1299,9 +1300,16 @@
                             <div class="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap gap-2 items-center">
                                 <span class="text-[11px] font-bold text-[#64748B] dark:text-slate-400 uppercase tracking-wider">Productos:</span>
                                 {#each order.production_tasks as task}
-                                    <span class="inline-flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] text-slate-700 dark:text-slate-300 font-mono">
+                                    {@const ordTaskName = getTaskProductName(task)}
+                                    {@const ordTaskSummary = getTaskVariantSummary(task)}
+                                    <span class="inline-flex flex-wrap items-center gap-1.5 text-[11px] px-2.5 py-1 rounded-lg bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-[#26334D] text-slate-700 dark:text-slate-300 font-mono">
                                         <span class="font-bold text-slate-900 dark:text-white">{Math.round(Number(task.quantity))}x</span>
-                                        <span>{task.item_name_snapshot}</span>
+                                        <span class="font-sans font-semibold">{ordTaskName}</span>
+                                        {#if ordTaskSummary}
+                                            <span class="font-sans px-1.5 py-0.2 rounded text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                                                {ordTaskSummary}
+                                            </span>
+                                        {/if}
                                         {#if task.current_stage}
                                             <span class="px-1.5 py-0.2 rounded text-[9px] font-bold" style="color: {task.current_stage.color}">
                                                 [{task.current_stage.name}]
@@ -1592,9 +1600,16 @@
                             {#if tasks.length > 0}
                                 <div class="flex flex-wrap gap-1.5 items-center">
                                     {#each tasks as task}
-                                        <span class="inline-flex items-center gap-1 text-[10px] px-2 py-0.5 rounded-lg bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] text-slate-700 dark:text-slate-300 font-mono">
+                                        {@const dayTaskName = getTaskProductName(task)}
+                                        {@const dayTaskSummary = getTaskVariantSummary(task)}
+                                        <span class="inline-flex flex-wrap items-center gap-1 text-[10px] px-2 py-0.5 rounded-lg bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] text-slate-700 dark:text-slate-300 font-mono">
                                             <span class="font-bold text-slate-900 dark:text-white">{Math.round(Number(task.quantity))}x</span>
-                                            <span>{task.item_name_snapshot}</span>
+                                            <span class="font-sans font-medium">{dayTaskName}</span>
+                                            {#if dayTaskSummary}
+                                                <span class="font-sans px-1.5 rounded text-[9px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300">
+                                                    {dayTaskSummary}
+                                                </span>
+                                            {/if}
                                         </span>
                                     {/each}
                                 </div>

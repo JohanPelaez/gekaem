@@ -50,7 +50,17 @@ class OrderController extends Controller
         return Inertia::render('Orders/Index', [
             ...$listData,
             'customers' => Customer::orderBy('name')->get(['id', 'name', 'phone', 'document_number', 'tax_id']),
-            'products' => Product::where('is_active', true)->with(['variants', 'workflow', 'materialRequirements.rawMaterial'])->get(),
+            'products' => Product::where('is_active', true)
+                ->with([
+                    'productType',
+                    'workflow',
+                    'materialRequirements.rawMaterial',
+                    'attributeConfigs.attribute',
+                    'optionConfigs.option',
+                    'variants',
+                ])
+                ->orderBy('name')
+                ->get(),
             'workflows' => Workflow::with('stages')->orderBy('name')->get(),
             'productTypes' => ProductType::orderBy('name')->get(['id', 'name']),
             'rawMaterials' => RawMaterial::orderBy('name')->get(['id', 'name', 'unit_of_measure', 'current_stock', 'reserved_stock']),
@@ -71,7 +81,8 @@ class OrderController extends Controller
     {
         $validated = $request->validate([
             'items' => ['required', 'array', 'min:1'],
-            'items.*.product_variant_id' => ['required', 'integer'],
+            'items.*.product_id' => ['required_without:items.*.product_variant_id', 'nullable', 'integer', 'exists:products,id'],
+            'items.*.product_variant_id' => ['nullable', 'integer', 'exists:product_variants,id'],
             'items.*.quantity' => ['required', 'numeric', 'min:0.01'],
             'buffer_percent' => ['nullable', 'integer', 'min:0', 'max:100'],
         ]);
@@ -93,10 +104,14 @@ class OrderController extends Controller
         $validated = $request->validate([
             'customer_id' => ['required', 'integer', 'exists:customers,id'],
             'items' => ['required', 'array', 'min:1'],
-            'items.*.product_variant_id' => ['required', 'integer', 'exists:product_variants,id'],
+            'items.*.product_id' => ['required_without:items.*.product_variant_id', 'nullable', 'integer', 'exists:products,id'],
+            'items.*.product_variant_id' => ['nullable', 'integer', 'exists:product_variants,id'],
             'items.*.quantity' => ['required', 'numeric', 'min:0.01'],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             'items.*.discount_percentage' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'items.*.selected_attributes' => ['nullable', 'array'],
+            'items.*.selected_attributes.*.attribute_id' => ['required', 'integer', 'exists:orthogonal_attributes,id'],
+            'items.*.selected_attributes.*.option_id' => ['required', 'integer', 'exists:orthogonal_attribute_options,id'],
             'custom_buffer_percent' => ['nullable', 'integer', 'min:0', 'max:100'],
             'committed_delivery_at' => ['nullable', 'date'],
             'shipping_type' => ['nullable', 'string', 'in:contraentrega,envio_incluido'],
@@ -149,10 +164,14 @@ class OrderController extends Controller
             'notes' => ['nullable', 'string', 'max:1000'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.id' => ['nullable', 'integer'],
-            'items.*.product_variant_id' => ['required', 'integer', 'exists:product_variants,id'],
+            'items.*.product_id' => ['required_without:items.*.product_variant_id', 'nullable', 'integer', 'exists:products,id'],
+            'items.*.product_variant_id' => ['nullable', 'integer', 'exists:product_variants,id'],
             'items.*.quantity' => ['required', 'numeric', 'min:0.01'],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
             'items.*.discount_percentage' => ['nullable', 'numeric', 'min:0', 'max:100'],
+            'items.*.selected_attributes' => ['nullable', 'array'],
+            'items.*.selected_attributes.*.attribute_id' => ['required', 'integer', 'exists:orthogonal_attributes,id'],
+            'items.*.selected_attributes.*.option_id' => ['required', 'integer', 'exists:orthogonal_attribute_options,id'],
         ]);
 
         $updateOrderAction->execute($this->resolveTenant(), $order, $validated);
@@ -199,6 +218,7 @@ class OrderController extends Controller
                 'orderStatus',
                 'payments.creator',
                 'paymentSchedules',
+                'productionTasks.product',
                 'productionTasks.productVariant.product',
             ])
             ->orderByDesc('shipped_at')

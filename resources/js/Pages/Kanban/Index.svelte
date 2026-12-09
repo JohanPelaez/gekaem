@@ -6,6 +6,7 @@
     import { canViewPrices } from '../../Utils/permissions';
     import { kanbanBoardScroll, fitKanbanViewport } from '../../Utils/kanbanBoardScroll';
     import OrderFormModal from '../../Components/OrderFormModal.svelte';
+    import { getTaskProductName, getTaskVariantSummary, getTaskFullLabel } from '../../Utils/taskDisplay.js';
     import OrderStatusModal from './OrderStatusModal.svelte';
     import OrderDetailModal from './OrderDetailModal.svelte';
     import ProductionTaskDetailModal from './ProductionTaskDetailModal.svelte';
@@ -1636,10 +1637,19 @@
                                             <div class="space-y-1.5 pt-2 border-t border-slate-100 dark:border-[#26334D]/60">
                                                 {#each tasks.slice(0, 3) as task}
                                                     {@const stage = getTaskStage(task)}
+                                                    {@const taskName = getTaskProductName(task)}
+                                                    {@const taskSummary = getTaskVariantSummary(task)}
                                                     <div class="flex items-center justify-between text-[11px] gap-2">
-                                                        <span class="text-slate-700 dark:text-slate-300 truncate font-medium flex-1" title={task.item_name_snapshot}>
-                                                            {Math.round(Number(task.quantity)) > 1 ? `${Math.round(Number(task.quantity))}x ` : ''}{task.item_name_snapshot}
-                                                        </span>
+                                                        <div class="min-w-0 flex-1">
+                                                            <span class="text-slate-700 dark:text-slate-300 truncate font-medium block" title={getTaskFullLabel(task)}>
+                                                                {Math.round(Number(task.quantity)) > 1 ? `${Math.round(Number(task.quantity))}x ` : ''}{taskName}
+                                                            </span>
+                                                            {#if taskSummary}
+                                                                <span class="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30 truncate max-w-full">
+                                                                    {taskSummary}
+                                                                </span>
+                                                            {/if}
+                                                        </div>
                                                         {#if stage}
                                                             <span
                                                                 class="px-2 py-0.5 rounded-full text-[9px] font-bold shrink-0 truncate max-w-[110px]"
@@ -1755,13 +1765,20 @@
                                                 </div>
 
                                                 <!-- Fila 2: Nombre del Producto + Variante y Cantidad Entera -->
-                                                <div class="flex items-start justify-between gap-2">
-                                                    <h4 class="font-bold text-xs text-slate-900 dark:text-white leading-snug line-clamp-2 group-hover:text-[#4F46E5] dark:group-hover:text-sky-300 transition-colors">
-                                                        {task.item_name_snapshot}
-                                                    </h4>
-                                                    <span class="font-mono text-xs font-black text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded shrink-0">
-                                                        {Math.round(Number(task.quantity))}x
-                                                    </span>
+                                                <div class="space-y-1">
+                                                    <div class="flex items-start justify-between gap-2">
+                                                        <h4 class="font-bold text-xs text-slate-900 dark:text-white leading-snug line-clamp-2 group-hover:text-[#4F46E5] dark:group-hover:text-sky-300 transition-colors">
+                                                            {getTaskProductName(task)}
+                                                        </h4>
+                                                        <span class="font-mono text-xs font-black text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded shrink-0">
+                                                            {Math.round(Number(task.quantity))}x
+                                                        </span>
+                                                    </div>
+                                                    {#if getTaskVariantSummary(task)}
+                                                        <span class="inline-block px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                                                            {getTaskVariantSummary(task)}
+                                                        </span>
+                                                    {/if}
                                                 </div>
 
                                                 <!-- Fila 3: Tiempo estimado y Consumo de Insumos -->
@@ -1826,9 +1843,14 @@
                                                 {task.customer_name}
                                             </td>
                                             <td class="p-3.5 text-slate-800 dark:text-slate-200">
-                                                <div class="flex items-center gap-1.5">
+                                                <div class="flex flex-wrap items-center gap-1.5">
                                                     <span class="font-bold text-slate-900 dark:text-white">{Math.round(Number(task.quantity))}x</span>
-                                                    <span>{task.item_name_snapshot}</span>
+                                                    <span class="font-medium">{getTaskProductName(task)}</span>
+                                                    {#if getTaskVariantSummary(task)}
+                                                        <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                                                            {getTaskVariantSummary(task)}
+                                                        </span>
+                                                    {/if}
                                                 </div>
                                             </td>
                                             <td class="p-3.5 text-[#64748B] dark:text-slate-400">
@@ -2039,13 +2061,20 @@
                                                 tabindex="0"
                                                 title="Toca para ver la ficha técnica y receta del producto"
                                             >
-                                                <div class="flex items-start justify-between gap-1.5">
-                                                    <h4 class="text-xs font-bold text-slate-900 dark:text-white group-hover:text-[#4F46E5] dark:group-hover:text-sky-300 transition-colors">
-                                                        {task.item_name_snapshot}
-                                                    </h4>
-                                                    <span class="font-mono text-[10px] font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-900 px-1.5 py-0.5 rounded shrink-0">
-                                                        {Math.round(Number(task.quantity))}x
-                                                    </span>
+                                                <div class="space-y-1">
+                                                    <div class="flex items-start justify-between gap-1.5">
+                                                        <h4 class="text-xs font-bold text-slate-900 dark:text-white group-hover:text-[#4F46E5] dark:group-hover:text-sky-300 transition-colors">
+                                                            {getTaskProductName(task)}
+                                                        </h4>
+                                                        <span class="font-mono text-[10px] font-bold text-slate-600 dark:text-slate-400 bg-slate-100 dark:bg-slate-900 px-1.5 py-0.5 rounded shrink-0">
+                                                            {Math.round(Number(task.quantity))}x
+                                                        </span>
+                                                    </div>
+                                                    {#if getTaskVariantSummary(task)}
+                                                        <span class="inline-block px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                                                            {getTaskVariantSummary(task)}
+                                                        </span>
+                                                    {/if}
                                                 </div>
 
                                                 <div class="flex items-center justify-between text-[10px] text-[#64748B] dark:text-slate-400">

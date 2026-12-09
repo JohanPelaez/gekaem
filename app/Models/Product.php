@@ -41,6 +41,7 @@ class Product extends Model
      */
     protected $appends = [
         'formatted_time',
+        'configured_attributes',
     ];
 
     /**
@@ -89,6 +90,79 @@ class Product extends Model
     public function workflow(): BelongsTo
     {
         return $this->belongsTo(Workflow::class)->withTrashed();
+    }
+
+    /**
+     * Get the configured attributes with their enabled options and price adjustments.
+     *
+     * @return \Illuminate\Database\Eloquent\Casts\Attribute<list<array<string, mixed>>, never>
+     */
+    protected function configuredAttributes(): \Illuminate\Database\Eloquent\Casts\Attribute
+    {
+        return \Illuminate\Database\Eloquent\Casts\Attribute::make(
+            get: function (): array {
+                if (!$this->relationLoaded('attributeConfigs')) {
+                    return [];
+                }
+
+                $optionConfigs = $this->relationLoaded('optionConfigs')
+                    ? $this->optionConfigs
+                    : collect();
+
+                $optionsByAttrId = [];
+                foreach ($optionConfigs as $optCfg) {
+                    $option = $optCfg->option;
+                    if ($option === null) {
+                        continue;
+                    }
+                    $attrId = (int) $option->orthogonal_attribute_id;
+                    $optionsByAttrId[$attrId][] = [
+                        'id' => (int) $option->id,
+                        'value' => (string) $option->value,
+                        'sku_suffix' => $option->sku_suffix,
+                        'price_adjustment' => (int) $optCfg->price_adjustment,
+                    ];
+                }
+
+                $result = [];
+                foreach ($this->attributeConfigs->sortBy('sort_order') as $cfg) {
+                    $attr = $cfg->attribute;
+                    if ($attr === null) {
+                        continue;
+                    }
+                    $attrId = (int) $attr->id;
+                    $result[] = [
+                        'id' => $attrId,
+                        'name' => (string) $attr->name,
+                        'sort_order' => (int) $cfg->sort_order,
+                        'is_required' => (bool) $cfg->is_required,
+                        'enabled_options' => $optionsByAttrId[$attrId] ?? [],
+                    ];
+                }
+
+                return $result;
+            }
+        );
+    }
+
+    /**
+     * Get the product attribute configurations for this product.
+     *
+     * @return HasMany<ProductAttributeConfig>
+     */
+    public function attributeConfigs(): HasMany
+    {
+        return $this->hasMany(ProductAttributeConfig::class)->orderBy('sort_order')->orderBy('id');
+    }
+
+    /**
+     * Get the product attribute option configurations for this product.
+     *
+     * @return HasMany<ProductAttributeOptionConfig>
+     */
+    public function optionConfigs(): HasMany
+    {
+        return $this->hasMany(ProductAttributeOptionConfig::class)->orderBy('id');
     }
 
     /**

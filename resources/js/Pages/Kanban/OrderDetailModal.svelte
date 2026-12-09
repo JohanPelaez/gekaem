@@ -3,6 +3,7 @@
     import { router, page } from '@inertiajs/svelte';
     import OrderPaymentsManager from '../../Components/OrderPaymentsManager.svelte';
     import ShippingGuideModal from '../../Components/ShippingGuideModal.svelte';
+    import { getTaskProductName, getTaskVariantSummary } from '../../Utils/taskDisplay.js';
 
     let {
         isOpen = $bindable(false),
@@ -281,17 +282,25 @@
                         {@const stages = wf?.stages ?? []}
                         {@const currentStage = stages.find((s) => s.id === task.current_stage_id) ?? task.current_stage ?? task.currentStage}
                         {@const isHighlighted = highlightedTaskId && Number(task.id) === Number(highlightedTaskId)}
+                        {@const taskProdName = getTaskProductName(task)}
+                        {@const taskVarSummary = getTaskVariantSummary(task)}
+                        {@const taskProdType = task.product?.product_type?.name || task.product?.productType?.name || task.productVariant?.product?.productType?.name || task.product_variant?.product?.product_type?.name}
                         <div
                             class="p-3 bg-slate-50 dark:bg-[#0B0F17] rounded-2xl border transition-all flex flex-col md:flex-row md:items-center justify-between gap-3 {isHighlighted ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/40 bg-indigo-50/50 dark:bg-sky-950/20 shadow-md' : 'border-slate-200 dark:border-[#26334D] hover:border-slate-300 dark:hover:border-slate-600'}"
                         >
                             <div class="space-y-1 min-w-0">
-                                <div class="flex items-center gap-2">
+                                <div class="flex flex-wrap items-center gap-1.5">
                                     <span class="font-bold text-slate-900 dark:text-white text-xs truncate">
-                                        {task.item_name_snapshot || task.productVariant?.name_label || 'Producto'}
+                                        {taskProdName}
                                     </span>
-                                    {#if task.productVariant?.product?.productType?.name}
+                                    {#if taskVarSummary}
+                                        <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                                            {taskVarSummary}
+                                        </span>
+                                    {/if}
+                                    {#if taskProdType}
                                         <span class="px-2 py-0.5 rounded-full text-[9px] font-semibold bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-400">
-                                            {task.productVariant.product.productType.name}
+                                            {taskProdType}
                                         </span>
                                     {/if}
                                 </div>

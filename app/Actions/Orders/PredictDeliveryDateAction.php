@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Actions\Orders;
 
+use App\Models\Product;
 use App\Models\ProductMaterialRequirement;
 use App\Models\ProductVariant;
 use App\Models\ProductionTask;
@@ -58,31 +59,51 @@ class PredictDeliveryDateAction
             $productBufferPercentages = [];
 
             foreach ($items as $item) {
-                $variantId = (int) $item['product_variant_id'];
                 $quantity = (float) $item['quantity'];
 
                 if ($quantity <= 0) {
                     continue;
                 }
 
-                /** @var ProductVariant $variant */
-                $variant = ProductVariant::withoutGlobalScope('tenant')
-                    ->with('product')
-                    ->findOrFail($variantId);
+                $variant = null;
+                $product = null;
 
-                $product = $variant->product;
+                if (!empty($item['product_id'])) {
+                    /** @var Product $product */
+                    $product = Product::withoutGlobalScope('tenant')
+                        ->where('tenant_id', $tenant->id)
+                        ->findOrFail((int) $item['product_id']);
+                }
+
+                if (!empty($item['product_variant_id'])) {
+                    /** @var ProductVariant $variant */
+                    $variant = ProductVariant::withoutGlobalScope('tenant')
+                        ->with('product')
+                        ->findOrFail((int) $item['product_variant_id']);
+                    $product = $product ?? $variant->product;
+                }
+
+                if ($product === null) {
+                    continue;
+                }
+
                 $productBufferPercentages[] = (int) $product->buffer_percentage;
 
-                $unitMinutes = (int) $product->base_production_minutes + (int) $variant->production_minutes_delta;
+                $unitMinutes = (int) $product->base_production_minutes + (int) ($variant?->production_minutes_delta ?? 0);
                 $orderProductionMinutes += (int) ceil($unitMinutes * $quantity);
 
-                // Obtener recetas BOM (específicas de variante o genéricas del producto)
-                $requirements = ProductMaterialRequirement::where(function ($query) use ($variant): void {
-                    $query->where('product_variant_id', $variant->id)
-                        ->orWhere(function ($sub) use ($variant): void {
-                            $sub->where('product_id', $variant->product_id)
-                                ->whereNull('product_variant_id');
-                        });
+                // Obtener recetas BOM (específicas de variante si aplica o genéricas del producto base)
+                $requirements = ProductMaterialRequirement::where(function ($query) use ($product, $variant): void {
+                    if ($variant !== null) {
+                        $query->where('product_variant_id', $variant->id)
+                            ->orWhere(function ($sub) use ($product): void {
+                                $sub->where('product_id', $product->id)
+                                    ->whereNull('product_variant_id');
+                            });
+                    } else {
+                        $query->where('product_id', $product->id)
+                            ->whereNull('product_variant_id');
+                    }
                 })->get();
 
                 foreach ($requirements as $req) {

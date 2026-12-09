@@ -6,7 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Actions\Catalog\DeleteOrthogonalAttributeAction;
 use App\Actions\Catalog\DeleteProductTypeAction;
-use App\Actions\Catalog\GenerateOrthogonalVariantsAction;
+use App\Actions\Catalog\SyncProductAttributeConfigsAction;
 use App\Actions\Catalog\UpdateOrthogonalAttributeAction;
 use App\Actions\Catalog\UpdateProductTypeAction;
 use App\Models\OrthogonalAttribute;
@@ -57,7 +57,8 @@ class ProductController extends Controller
                 'productType',
                 'workflow',
                 'materialRequirements.rawMaterial',
-                'variants.attributeOptions.attribute',
+                'attributeConfigs.attribute',
+                'optionConfigs.option',
             ])
             ->orderBy('name')
             ->paginate(12)
@@ -74,15 +75,28 @@ class ProductController extends Controller
             ->get();
 
         $attributeIds = $orthogonalAttributes->pluck('id');
-        $usageByAttr = $attributeIds->isEmpty()
-            ? collect()
-            : DB::table('product_variant_options as pvo')
+        $usageByAttr = [];
+        if ($attributeIds->isNotEmpty()) {
+            $configRows = DB::table('product_attribute_configs')
+                ->whereIn('orthogonal_attribute_id', $attributeIds)
+                ->select('orthogonal_attribute_id as attribute_id', 'product_id')
+                ->get();
+
+            $legacyRows = DB::table('product_variant_options as pvo')
                 ->join('orthogonal_attribute_options as oao', 'oao.id', '=', 'pvo.orthogonal_attribute_option_id')
                 ->join('product_variants as pv', 'pv.id', '=', 'pvo.product_variant_id')
                 ->whereIn('oao.orthogonal_attribute_id', $attributeIds)
-                ->selectRaw('oao.orthogonal_attribute_id as attribute_id, COUNT(DISTINCT pv.product_id) as usage_count')
-                ->groupBy('oao.orthogonal_attribute_id')
-                ->pluck('usage_count', 'attribute_id');
+                ->select('oao.orthogonal_attribute_id as attribute_id', 'pv.product_id')
+                ->get();
+
+            $productsByAttr = [];
+            foreach ($configRows->concat($legacyRows) as $row) {
+                $productsByAttr[(int) $row->attribute_id][(int) $row->product_id] = true;
+            }
+            foreach ($productsByAttr as $attrId => $prodSet) {
+                $usageByAttr[$attrId] = count($prodSet);
+            }
+        }
 
         $orthogonalAttributes->each(function (OrthogonalAttribute $attr) use ($usageByAttr): void {
             $count = (int) ($usageByAttr[$attr->id] ?? 0);
@@ -106,9 +120,9 @@ class ProductController extends Controller
     }
 
     /**
-     * Store a newly created product with BOM requirements and orthogonal variants.
+     * Store a newly created base product with BOM requirements and configured attributes.
      */
-    public function store(Request $request, GenerateOrthogonalVariantsAction $variantsAction): RedirectResponse|JsonResponse
+    public function store(Request $request, SyncProductAttributeConfigsAction $syncAttributesAction): RedirectResponse|JsonResponse
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:150'],
@@ -125,10 +139,16 @@ class ProductController extends Controller
             'materials.*.raw_material_id' => ['required', 'integer', 'exists:raw_materials,id'],
             'materials.*.quantity_required' => ['required', 'numeric', 'min:0.001'],
             'materials.*.waste_percent' => ['nullable', 'numeric', 'min:0'],
-            'grouped_options' => ['nullable', 'array'],
+            'attribute_configs' => ['nullable', 'array'],
+            'attribute_configs.*.attribute_id' => ['required', 'integer', 'exists:orthogonal_attributes,id'],
+            'attribute_configs.*.sort_order' => ['nullable', 'integer', 'min:0'],
+            'attribute_configs.*.is_required' => ['nullable', 'boolean'],
+            'attribute_configs.*.options' => ['nullable', 'array'],
+            'attribute_configs.*.options.*.option_id' => ['required', 'integer', 'exists:orthogonal_attribute_options,id'],
+            'attribute_configs.*.options.*.price_adjustment' => ['nullable', 'numeric'],
         ]);
 
-        $product = DB::transaction(function () use ($validated, $variantsAction): Product {
+        $product = DB::transaction(function () use ($validated, $syncAttributesAction): Product {
             $tenant = Tenant::find(session('tenant_id')) ?? auth()->user()?->currentTenant();
             $dailyMinutes = $tenant?->daily_productive_minutes ?? 480;
 
@@ -152,7 +172,6 @@ class ProductController extends Controller
                 'is_active' => $validated['is_active'] ?? true,
             ]);
 
-            // Guardar requerimientos de materiales (BOM)
             foreach ($validated['materials'] ?? [] as $mat) {
                 ProductMaterialRequirement::create([
                     'product_id' => $product->id,
@@ -162,19 +181,7 @@ class ProductController extends Controller
                 ]);
             }
 
-            // Generar variantes ortogonales o variante estándar única
-            $groupedOptions = array_filter($validated['grouped_options'] ?? []);
-            if (!empty($groupedOptions)) {
-                $variantsAction->execute($product, $groupedOptions);
-            } else {
-                ProductVariant::create([
-                    'product_id' => $product->id,
-                    'name_label' => 'Estándar',
-                    'sku' => "PRD-{$product->id}-STD",
-                    'production_minutes_delta' => 0,
-                    'is_active' => true,
-                ]);
-            }
+            $syncAttributesAction->execute($product, $validated['attribute_configs'] ?? []);
 
             return $product;
         });
@@ -182,22 +189,23 @@ class ProductController extends Controller
         if ($request->wantsJson() || $request->is('quick/*')) {
             return response()->json([
                 'product' => $product->load([
-                    'variants.attributeOptions.attribute',
                     'productType',
                     'workflow',
                     'materials',
                     'materialRequirements.rawMaterial',
+                    'attributeConfigs.attribute',
+                    'optionConfigs.option',
                 ]),
             ], 201);
         }
 
-        return redirect()->back()->with('success', 'Producto, receta BOM y variantes guardados con éxito.');
+        return redirect()->back()->with('success', 'Producto base guardado con éxito.');
     }
 
     /**
-     * Update an existing product.
+     * Update an existing base product and its configured attributes.
      */
-    public function update(Request $request, Product $product): RedirectResponse
+    public function update(Request $request, Product $product, SyncProductAttributeConfigsAction $syncAttributesAction): RedirectResponse
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:150'],
@@ -214,16 +222,16 @@ class ProductController extends Controller
             'materials.*.raw_material_id' => ['required', 'integer', 'exists:raw_materials,id'],
             'materials.*.quantity_required' => ['required', 'numeric', 'min:0.001'],
             'materials.*.waste_percent' => ['nullable', 'numeric', 'min:0'],
-            'variants' => ['nullable', 'array'],
-            'variants.*.id' => ['nullable', 'integer'],
-            'variants.*.name_label' => ['nullable', 'string', 'max:150'],
-            'variants.*.sku' => ['nullable', 'string', 'max:80'],
-            'variants.*.barcode' => ['nullable', 'string', 'max:100'],
-            'variants.*.production_minutes_delta' => ['nullable', 'integer'],
-            'variants.*.price_override' => ['nullable', 'numeric', 'min:0'],
+            'attribute_configs' => ['nullable', 'array'],
+            'attribute_configs.*.attribute_id' => ['required', 'integer', 'exists:orthogonal_attributes,id'],
+            'attribute_configs.*.sort_order' => ['nullable', 'integer', 'min:0'],
+            'attribute_configs.*.is_required' => ['nullable', 'boolean'],
+            'attribute_configs.*.options' => ['nullable', 'array'],
+            'attribute_configs.*.options.*.option_id' => ['required', 'integer', 'exists:orthogonal_attribute_options,id'],
+            'attribute_configs.*.options.*.price_adjustment' => ['nullable', 'numeric'],
         ]);
 
-        DB::transaction(function () use ($product, $validated): void {
+        DB::transaction(function () use ($product, $validated, $syncAttributesAction): void {
             $dailyMinutes = $product->tenant?->daily_productive_minutes ?? 480;
 
             $baseMinutes = ProductionTimeConverter::toMinutes(
@@ -245,7 +253,6 @@ class ProductController extends Controller
                 'is_active' => $validated['is_active'] ?? true,
             ]);
 
-            // Sincronizar BOM
             $product->materialRequirements()->delete();
             foreach ($validated['materials'] ?? [] as $mat) {
                 ProductMaterialRequirement::create([
@@ -256,49 +263,7 @@ class ProductController extends Controller
                 ]);
             }
 
-            // Gestionar variantes: actualizar existentes, crear nuevas y remover no vinculadas
-            $keptVariantIds = [];
-            foreach ($validated['variants'] ?? [] as $varData) {
-                if (!empty($varData['id'])) {
-                    $variant = ProductVariant::where('id', $varData['id'])
-                        ->where('product_id', $product->id)
-                        ->first();
-                    if ($variant) {
-                        $variant->update([
-                            'name_label' => !empty($varData['name_label']) ? trim($varData['name_label']) : $variant->name_label,
-                            'sku' => !empty($varData['sku']) ? trim($varData['sku']) : null,
-                            'barcode' => $varData['barcode'] ?? null,
-                            'production_minutes_delta' => $varData['production_minutes_delta'] ?? 0,
-                            'price_override' => isset($varData['price_override']) && $varData['price_override'] !== '' ? $varData['price_override'] : null,
-                        ]);
-                        $keptVariantIds[] = $variant->id;
-                    }
-                } else {
-                    $newVariant = ProductVariant::create([
-                        'product_id' => $product->id,
-                        'name_label' => !empty($varData['name_label']) ? trim($varData['name_label']) : 'Variante',
-                        'sku' => !empty($varData['sku']) ? trim($varData['sku']) : null,
-                        'barcode' => $varData['barcode'] ?? null,
-                        'production_minutes_delta' => $varData['production_minutes_delta'] ?? 0,
-                        'price_override' => isset($varData['price_override']) && $varData['price_override'] !== '' ? $varData['price_override'] : null,
-                        'is_active' => true,
-                    ]);
-                    $keptVariantIds[] = $newVariant->id;
-                }
-            }
-
-            // Eliminar únicamente las variantes removidas que no estén vinculadas a production_tasks
-            if (!empty($keptVariantIds)) {
-                $removableVariants = ProductVariant::where('product_id', $product->id)
-                    ->whereNotIn('id', $keptVariantIds)
-                    ->get();
-
-                foreach ($removableVariants as $remVariant) {
-                    if (!ProductionTask::where('product_variant_id', $remVariant->id)->exists()) {
-                        $remVariant->delete();
-                    }
-                }
-            }
+            $syncAttributesAction->execute($product, $validated['attribute_configs'] ?? []);
         });
 
         return redirect()->back()->with('success', 'Producto actualizado correctamente.');
@@ -311,7 +276,16 @@ class ProductController extends Controller
     {
         $variantIds = $product->variants()->pluck('id');
 
-        if (ProductionTask::whereIn('product_variant_id', $variantIds)->whereHas('order')->exists()) {
+        $hasActiveTasks = ProductionTask::whereHas('order')
+            ->where(function ($query) use ($product, $variantIds): void {
+                $query->where('product_id', $product->id);
+                if ($variantIds->isNotEmpty()) {
+                    $query->orWhereIn('product_variant_id', $variantIds);
+                }
+            })
+            ->exists();
+
+        if ($hasActiveTasks) {
             return redirect()->back()->with('error', 'No se puede eliminar el producto porque tiene tareas registradas en pedidos.');
         }
 
@@ -527,13 +501,13 @@ class ProductController extends Controller
     }
 
     /**
-     * Quick create a product and its default variant, or process full creation if detailed payload is provided.
+     * Quick create a base product, or process full creation if detailed payload is provided.
      */
-    public function quickStore(Request $request, GenerateOrthogonalVariantsAction $variantsAction): JsonResponse
+    public function quickStore(Request $request, SyncProductAttributeConfigsAction $syncAttributesAction): JsonResponse
     {
-        if ($request->has('time_value') || $request->has('materials') || $request->has('grouped_options')) {
+        if ($request->has('time_value') || $request->has('materials') || $request->has('attribute_configs')) {
             /** @var JsonResponse $response */
-            $response = $this->store($request, $variantsAction);
+            $response = $this->store($request, $syncAttributesAction);
             return $response;
         }
 
@@ -557,7 +531,7 @@ class ProductController extends Controller
             $baseMinutes = (int) ($validated['production_time_minutes'] ?? 30);
 
             /** @var Product $product */
-            $product = Product::create([
+            return Product::create([
                 'name' => Str::title(trim($validated['name'])),
                 'product_type_id' => $validated['product_type_id'] ?? null,
                 'workflow_id' => $workflowId,
@@ -567,21 +541,17 @@ class ProductController extends Controller
                 'base_price' => $validated['base_price'],
                 'is_active' => true,
             ]);
-
-            ProductVariant::create([
-                'product_id' => $product->id,
-                'name_label' => 'Estándar',
-                'sku' => "PRD-{$product->id}-STD",
-                'production_minutes_delta' => 0,
-                'price_override' => null,
-                'is_active' => true,
-            ]);
-
-            return $product;
         });
 
         return response()->json([
-            'product' => $product->load(['variants.attributeOptions.attribute', 'productType', 'workflow', 'materialRequirements.rawMaterial', 'materials']),
+            'product' => $product->load([
+                'productType',
+                'workflow',
+                'materialRequirements.rawMaterial',
+                'materials',
+                'attributeConfigs.attribute',
+                'optionConfigs.option',
+            ]),
         ], 201);
     }
 }

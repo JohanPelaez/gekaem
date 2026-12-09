@@ -18,12 +18,17 @@ class DeleteOrthogonalAttributeAction
     {
         abort_if((int) $attribute->tenant_id !== $tenantId, 403);
 
-        $usageCount = (int) DB::table('product_variant_options as pvo')
+        $configProdIds = DB::table('product_attribute_configs')
+            ->where('orthogonal_attribute_id', $attribute->id)
+            ->pluck('product_id');
+
+        $legacyProdIds = DB::table('product_variant_options as pvo')
             ->join('orthogonal_attribute_options as oao', 'oao.id', '=', 'pvo.orthogonal_attribute_option_id')
             ->join('product_variants as pv', 'pv.id', '=', 'pvo.product_variant_id')
             ->where('oao.orthogonal_attribute_id', $attribute->id)
-            ->distinct('pv.product_id')
-            ->count('pv.product_id');
+            ->pluck('pv.product_id');
+
+        $usageCount = $configProdIds->concat($legacyProdIds)->unique()->count();
 
         if ($usageCount > 0) {
             return [

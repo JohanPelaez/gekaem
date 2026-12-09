@@ -109,8 +109,15 @@
         base_price: 0,
         is_active: true,
         materials: [],
-        grouped_options: {},
-        variants: [],
+        // Cada elemento: { attribute_id, sort_order, is_required, options: [{ option_id, price_adjustment }] }
+        attribute_configs: [],
+    });
+
+    let attrSelectorId = $state('');
+
+    let availableAttributesToAdd = $derived.by(() => {
+        const assignedIds = new Set(productForm.attribute_configs.map((c) => Number(c.attribute_id)));
+        return localAttributes.filter((a) => !assignedIds.has(Number(a.id)));
     });
 
     let currentFormatObj = $derived(
@@ -166,16 +173,18 @@
                         waste_percent: Number(m.waste_percent ?? 0),
                     }));
 
-                    // Cargar variantes
-                    productForm.variants = (currentProd.variants ?? []).map((v) => ({
-                        id: v.id,
-                        name_label: v.name_label,
-                        sku: v.sku ?? '',
-                        barcode: v.barcode ?? '',
-                        production_minutes_delta: v.production_minutes_delta ?? 0,
-                        price_override: v.price_override ? Number(v.price_override) : '',
+                    // Cargar atributos configurados del producto base
+                    const configured = currentProd.configured_attributes || currentProd.configuredAttributes || [];
+                    productForm.attribute_configs = configured.map((cfg, idx) => ({
+                        attribute_id: Number(cfg.id ?? cfg.attribute_id),
+                        sort_order: Number(cfg.sort_order ?? idx),
+                        is_required: cfg.is_required !== undefined ? Boolean(cfg.is_required) : true,
+                        options: (cfg.enabled_options || cfg.options || []).map((opt) => ({
+                            option_id: Number(opt.id ?? opt.option_id),
+                            price_adjustment: Number(opt.price_adjustment ?? 0),
+                        })),
                     }));
-                    productForm.grouped_options = {};
+                    attrSelectorId = '';
                 } else {
                     resetProductForm();
                 }
@@ -198,8 +207,8 @@
         productForm.base_price = 0;
         productForm.is_active = true;
         productForm.materials = [];
-        productForm.grouped_options = {};
-        productForm.variants = [];
+        productForm.attribute_configs = [];
+        attrSelectorId = '';
     }
 
     function generateConsecutiveBarcode() {
@@ -253,22 +262,22 @@
         localAttributes = localAttributes.map((a) =>
             Number(a.id) === Number(updatedAttr.id) ? { ...a, ...updatedAttr } : a
         );
-        if (productForm.grouped_options[updatedAttr.id]) {
-            const validIds = new Set((updatedAttr.options || []).map((o) => o.id));
-            productForm.grouped_options[updatedAttr.id] = productForm.grouped_options[updatedAttr.id].filter(
-                (id) => validIds.has(id)
-            );
-        }
+        const validIds = new Set((updatedAttr.options || []).map((o) => Number(o.id)));
+        productForm.attribute_configs = productForm.attribute_configs.map((cfg) => {
+            if (Number(cfg.attribute_id) !== Number(updatedAttr.id)) return cfg;
+            return {
+                ...cfg,
+                options: (cfg.options || []).filter((o) => validIds.has(Number(o.option_id))),
+            };
+        });
         onAttributeUpdated(updatedAttr, msg);
     }
 
     function handleManagerAttributeDeleted(deletedId, msg) {
         localAttributes = localAttributes.filter((a) => Number(a.id) !== Number(deletedId));
-        if (productForm.grouped_options[deletedId]) {
-            const next = { ...productForm.grouped_options };
-            delete next[deletedId];
-            productForm.grouped_options = next;
-        }
+        productForm.attribute_configs = productForm.attribute_configs.filter(
+            (cfg) => Number(cfg.attribute_id) !== Number(deletedId)
+        );
         onAttributeDeleted(deletedId, msg);
     }
 
@@ -339,9 +348,7 @@
             quickTargetBOMIndex = null;
         } else if (quickModalType === 'attribute') {
             localAttributes = [...localAttributes, created];
-            if (created.options && created.options.length > 0) {
-                productForm.grouped_options[created.id] = created.options.map((o) => o.id);
-            }
+            addAttributeConfigToProduct(created.id, created.options || []);
         }
     }
 
@@ -373,12 +380,15 @@
                         }
                         return a;
                     });
-                    if (!productForm.grouped_options[attr.id]) {
-                        productForm.grouped_options[attr.id] = [];
-                    }
-                    if (!productForm.grouped_options[attr.id].includes(created.id)) {
-                        productForm.grouped_options[attr.id] = [...productForm.grouped_options[attr.id], created.id];
-                    }
+                    productForm.attribute_configs = productForm.attribute_configs.map((cfg) => {
+                        if (Number(cfg.attribute_id) !== Number(attr.id)) return cfg;
+                        const exists = (cfg.options || []).some((o) => Number(o.option_id) === Number(created.id));
+                        if (exists) return cfg;
+                        return {
+                            ...cfg,
+                            options: [...(cfg.options || []), { option_id: Number(created.id), price_adjustment: 0 }],
+                        };
+                    });
                 }
             }
             newOptionValue = '';
@@ -435,22 +445,92 @@
         }
     }
 
-    function addNewVariantRow() {
-        productForm.variants = [
-            ...(productForm.variants || []),
+    function addAttributeConfigToProduct(attrIdToAdd, explicitOptions = null) {
+        const numericId = Number(attrIdToAdd);
+        if (!numericId) return;
+        if (productForm.attribute_configs.some((c) => Number(c.attribute_id) === numericId)) {
+            attrSelectorId = '';
+            return;
+        }
+        const attrObj = localAttributes.find((a) => Number(a.id) === numericId);
+        const opts = explicitOptions ?? (attrObj?.options || []);
+        productForm.attribute_configs = [
+            ...productForm.attribute_configs,
             {
-                id: null,
-                name_label: `Variante ${(productForm.variants?.length || 0) + 1}`,
-                sku: '',
-                barcode: '',
-                production_minutes_delta: 0,
-                price_override: '',
+                attribute_id: numericId,
+                sort_order: productForm.attribute_configs.length,
+                is_required: true,
+                options: opts.map((o) => ({
+                    option_id: Number(o.id),
+                    price_adjustment: 0,
+                })),
             },
         ];
+        attrSelectorId = '';
     }
 
-    function removeVariantRow(index) {
-        productForm.variants = productForm.variants.filter((_, i) => i !== index);
+    function removeAttributeConfigFromProduct(attrId) {
+        productForm.attribute_configs = productForm.attribute_configs
+            .filter((c) => Number(c.attribute_id) !== Number(attrId))
+            .map((c, idx) => ({ ...c, sort_order: idx }));
+    }
+
+    function toggleAttributeOption(attrId, optionId) {
+        const numAttrId = Number(attrId);
+        const numOptId = Number(optionId);
+        productForm.attribute_configs = productForm.attribute_configs.map((cfg) => {
+            if (Number(cfg.attribute_id) !== numAttrId) return cfg;
+            const exists = (cfg.options || []).some((o) => Number(o.option_id) === numOptId);
+            if (exists) {
+                return {
+                    ...cfg,
+                    options: cfg.options.filter((o) => Number(o.option_id) !== numOptId),
+                };
+            }
+            return {
+                ...cfg,
+                options: [...(cfg.options || []), { option_id: numOptId, price_adjustment: 0 }],
+            };
+        });
+    }
+
+    function selectAllOptionsForAttribute(attr) {
+        const numAttrId = Number(attr.id);
+        const allOptions = attr.options || [];
+        productForm.attribute_configs = productForm.attribute_configs.map((cfg) => {
+            if (Number(cfg.attribute_id) !== numAttrId) return cfg;
+            const existingMap = new Map((cfg.options || []).map((o) => [Number(o.option_id), Number(o.price_adjustment ?? 0)]));
+            const allSelected = allOptions.length > 0 && allOptions.every((o) => existingMap.has(Number(o.id)));
+            if (allSelected) {
+                return { ...cfg, options: [] };
+            }
+            return {
+                ...cfg,
+                options: allOptions.map((o) => ({
+                    option_id: Number(o.id),
+                    price_adjustment: existingMap.get(Number(o.id)) ?? 0,
+                })),
+            };
+        });
+    }
+
+    function updateOptionPriceAdjustment(attrId, optionId, rawVal) {
+        const numAttrId = Number(attrId);
+        const numOptId = Number(optionId);
+        const parsed = rawVal === '' || rawVal === null || rawVal === undefined ? 0 : Math.round(Number(rawVal) || 0);
+        productForm.attribute_configs = productForm.attribute_configs.map((cfg) => {
+            if (Number(cfg.attribute_id) !== numAttrId) return cfg;
+            return {
+                ...cfg,
+                options: (cfg.options || []).map((o) =>
+                    Number(o.option_id) === numOptId ? { ...o, price_adjustment: parsed } : o
+                ),
+            };
+        });
+    }
+
+    function getAttributeDefinition(attrId) {
+        return localAttributes.find((a) => Number(a.id) === Number(attrId)) || null;
     }
 
     function addMaterialRow() {
@@ -472,24 +552,6 @@
         productForm.materials = productForm.materials.filter((_, i) => i !== index);
     }
 
-    function toggleOptionSelection(attrId, optionId) {
-        if (!productForm.grouped_options[attrId]) {
-            productForm.grouped_options[attrId] = [];
-        }
-
-        const idx = productForm.grouped_options[attrId].indexOf(optionId);
-        if (idx === -1) {
-            productForm.grouped_options[attrId] = [
-                ...productForm.grouped_options[attrId],
-                optionId,
-            ];
-        } else {
-            productForm.grouped_options[attrId] = productForm.grouped_options[
-                attrId
-            ].filter((id) => id !== optionId);
-        }
-    }
-
     let processing = $state(false);
 
     async function handleSubmit(e) {
@@ -497,26 +559,29 @@
         processing = true;
 
         const payload = {
-            ...productForm,
             name: productForm.name?.trim(),
             product_type_id: productForm.product_type_id ? Number(productForm.product_type_id) : null,
             workflow_id: Number(productForm.workflow_id),
-            base_price: Number(productForm.base_price || 0),
-            time_value: Number(productForm.time_value || 0),
-            buffer_percentage: Number(productForm.buffer_percentage || 0),
             barcode: productForm.barcode?.trim() || null,
+            barcode_format: productForm.barcode_format || 'CODE128',
+            time_value: Number(productForm.time_value || 0),
+            production_time_unit: productForm.production_time_unit || 'minutes',
+            buffer_percentage: Number(productForm.buffer_percentage || 0),
+            base_price: Number(productForm.base_price || 0),
+            is_active: Boolean(productForm.is_active),
+            materials: productForm.materials,
+            attribute_configs: productForm.attribute_configs
+                .filter((cfg) => (cfg.options || []).length > 0)
+                .map((cfg, idx) => ({
+                    attribute_id: Number(cfg.attribute_id),
+                    sort_order: idx,
+                    is_required: Boolean(cfg.is_required ?? true),
+                    options: (cfg.options || []).map((opt) => ({
+                        option_id: Number(opt.option_id),
+                        price_adjustment: Math.round(Number(opt.price_adjustment ?? 0)),
+                    })),
+                })),
         };
-
-        if (product?.id && Array.isArray(productForm.variants)) {
-            payload.variants = productForm.variants.map((v) => ({
-                id: v.id || null,
-                name_label: v.name_label?.trim() || 'Variante',
-                sku: v.sku?.trim() || null,
-                barcode: v.barcode?.trim() || null,
-                production_minutes_delta: Number(v.production_minutes_delta || 0),
-                price_override: v.price_override !== '' && v.price_override !== null ? Number(v.price_override) : null,
-            }));
-        }
 
         if (asyncMode) {
             try {
@@ -581,10 +646,10 @@
             <div class="flex items-center justify-between border-b border-slate-200 dark:border-[#26334D] pb-3">
                 <div>
                     <h3 class="text-base font-bold text-slate-900 dark:text-white">
-                        {product ? `Editar Producto: ${product.name}` : 'Crear Producto con Receta BOM y Variantes'}
+                        {product ? `Editar Producto Base: ${product.name}` : 'Crear Producto Base'}
                     </h3>
                     <p class="text-[11px] text-[#64748B] dark:text-slate-400">
-                        Configura el catálogo, tiempos, código de barras y consumo de insumos.
+                        Configura el producto base, tiempos, código de barras, insumos BOM y los atributos disponibles al crear pedidos.
                     </p>
                 </div>
                 <button type="button" onclick={handleClose} class="text-slate-400 hover:text-slate-600 dark:hover:text-white">✕</button>
@@ -886,17 +951,13 @@
                     {/if}
                 </div>
 
-                <!-- ATRIBUTOS Y VARIANTES -->
+                <!-- ATRIBUTOS DISPONIBLES PARA ESTE PRODUCTO -->
                 <div class="pt-3 border-t border-slate-200 dark:border-[#26334D] space-y-3">
-                    <div class="flex items-center justify-between">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                            <span class="font-bold text-slate-900 dark:text-white text-xs">Atributos del Producto (Talla, Color, Material)</span>
+                            <span class="font-bold text-slate-900 dark:text-white text-xs">Atributos Disponibles para este Producto</span>
                             <p class="text-[11px] text-[#64748B] dark:text-slate-400">
-                                {#if product}
-                                    Ajusta deltas de tiempo de fabricación y precios por variante.
-                                {:else}
-                                    Selecciona las opciones por atributo para generar combinaciones (o ninguna para crear 1 variante estándar).
-                                {/if}
+                                Elige qué atributos (Talla, Color, Tela...) podrá seleccionar el usuario al registrar un pedido. Puedes guardar con 0 atributos si es un producto único.
                             </p>
                         </div>
                         <div class="flex items-center gap-1.5 shrink-0">
@@ -909,160 +970,178 @@
                                 <span>✏️</span>
                                 <span>Gestionar</span>
                             </button>
-                            {#if !product}
-                                <button
-                                    type="button"
-                                    onclick={() => openQuickCreate('attribute')}
-                                    class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#4F46E5] dark:text-emerald-400 font-semibold text-xs border border-slate-200 dark:border-slate-700 flex items-center gap-1 transition-colors"
-                                >
-                                    <span>+</span>
-                                    <span>Nuevo Atributo</span>
-                                </button>
-                            {/if}
+                            <button
+                                type="button"
+                                onclick={() => openQuickCreate('attribute')}
+                                class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[#4F46E5] dark:text-[#06B6D4] font-semibold text-xs border border-slate-200 dark:border-slate-700 flex items-center gap-1 transition-colors"
+                            >
+                                <span>+</span>
+                                <span>Nuevo Atributo</span>
+                            </button>
                         </div>
                     </div>
 
-                    {#if !product}
-                        <div class="space-y-3">
-                            {#each localAttributes as attr}
-                                <div class="p-3 bg-slate-50 dark:bg-[#0B0F17] rounded-xl border border-slate-200 dark:border-[#26334D] space-y-2">
-                                    <div class="flex items-center justify-between">
-                                        <span class="font-semibold text-slate-700 dark:text-slate-300 text-xs">{attr.name}:</span>
-                                        <button
-                                            type="button"
-                                            onclick={() => {
-                                                if (activeAddOptionAttrId === attr.id) {
-                                                    activeAddOptionAttrId = null;
-                                                    newOptionValue = '';
-                                                } else {
-                                                    activeAddOptionAttrId = attr.id;
-                                                    newOptionValue = '';
-                                                }
-                                            }}
-                                            class="text-[11px] text-[#4F46E5] dark:text-[#06B6D4] hover:underline font-bold transition-colors"
-                                        >
-                                            {activeAddOptionAttrId === attr.id ? '✕ Cancelar' : '+ Opción'}
-                                        </button>
-                                    </div>
+                    <!-- Selector + Agregar Atributo al Producto -->
+                    <div class="p-3 bg-slate-50 dark:bg-[#0B0F17] rounded-xl border border-slate-200 dark:border-[#26334D] flex flex-col sm:flex-row sm:items-end gap-2">
+                        <div class="flex-1">
+                            <label for="pf-add-attr-select" class="block font-semibold text-slate-700 dark:text-slate-300 text-[11px] mb-1">
+                                + Agregar Atributo al Producto
+                            </label>
+                            <select
+                                id="pf-add-attr-select"
+                                bind:value={attrSelectorId}
+                                onchange={(e) => {
+                                    if (e.target.value) {
+                                        addAttributeConfigToProduct(e.target.value);
+                                    }
+                                }}
+                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#4F46E5]"
+                            >
+                                <option value="">
+                                    {availableAttributesToAdd.length > 0
+                                        ? '-- Selecciona un atributo del taller (ej. Talla, Color, Tela) --'
+                                        : 'Todos los atributos del taller ya están agregados'}
+                                </option>
+                                {#each availableAttributesToAdd as availAttr}
+                                    <option value={availAttr.id}>
+                                        {availAttr.name} ({(availAttr.options || []).length} opciones)
+                                    </option>
+                                {/each}
+                            </select>
+                        </div>
+                    </div>
 
-                                    <div class="flex flex-wrap gap-2">
-                                        {#each attr.options ?? [] as opt}
-                                            {@const isChecked = (productForm.grouped_options[attr.id] ?? []).includes(opt.id)}
-                                            <button
-                                                type="button"
-                                                onclick={() => toggleOptionSelection(attr.id, opt.id)}
-                                                class="px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors {isChecked ? 'bg-[#4F46E5] text-white border-[#4F46E5]' : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-500'}"
-                                            >
-                                                {opt.value}
-                                            </button>
-                                        {/each}
-                                    </div>
-
-                                    {#if activeAddOptionAttrId === attr.id}
-                                        <div class="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800/80">
-                                            <label for="pf-inline-opt-{attr.id}" class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">Nombre de la nueva opción (puedes separar varias por coma) *</label>
-                                            <div class="flex items-center gap-2">
-                                                <input
-                                                    id="pf-inline-opt-{attr.id}"
-                                                    type="text"
-                                                    bind:value={newOptionValue}
-                                                    placeholder="Ej. S, M, L, XL ó Rojo, Azul"
-                                                    class="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#4F46E5]"
-                                                    onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleSaveOptionInline(attr); } }}
-                                                />
-                                                <button
-                                                    type="button"
-                                                    onclick={() => handleSaveOptionInline(attr)}
-                                                    disabled={optionInlineLoading || !newOptionValue.trim()}
-                                                    class="px-3 py-1.5 bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors shrink-0"
-                                                >
-                                                    {optionInlineLoading ? '...' : 'Guardar'}
-                                                </button>
-                                            </div>
-                                        </div>
-                                    {/if}
-                                </div>
-                            {/each}
+                    {#if productForm.attribute_configs.length === 0}
+                        <div class="p-4 text-center bg-slate-50 dark:bg-[#0B0F17] rounded-xl border border-dashed border-slate-200 dark:border-slate-800 text-[#64748B] dark:text-slate-400 text-[11px]">
+                            Este producto no tiene atributos configurados (se agregará a pedidos como producto único sin selección de variantes).
                         </div>
                     {:else}
                         <div class="space-y-3">
-                            <div class="flex items-center justify-between">
-                                <span class="text-xs font-bold text-slate-700 dark:text-slate-300">Variantes Registradas del Producto</span>
-                                <button
-                                    type="button"
-                                    onclick={addNewVariantRow}
-                                    class="px-2.5 py-1 bg-indigo-50 dark:bg-indigo-950/40 hover:bg-indigo-100 text-[#4F46E5] dark:text-[#06B6D4] rounded-lg text-xs font-bold border border-indigo-200 dark:border-indigo-800/40 transition-colors"
-                                >
-                                    + Agregar Variante
-                                </button>
-                            </div>
+                            {#each productForm.attribute_configs as cfg (cfg.attribute_id)}
+                                {@const attr = getAttributeDefinition(cfg.attribute_id)}
+                                {#if attr}
+                                    {@const allOpts = attr.options || []}
+                                    {@const enabledMap = new Map((cfg.options || []).map((o) => [Number(o.option_id), o]))}
+                                    {@const allSelected = allOpts.length > 0 && allOpts.every((o) => enabledMap.has(Number(o.id)))}
+                                    <div class="p-3.5 bg-slate-50 dark:bg-[#0B0F17] rounded-2xl border border-slate-200 dark:border-[#26334D] space-y-2.5">
+                                        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 dark:border-[#26334D] pb-2">
+                                            <div class="flex items-center gap-2">
+                                                <span class="font-bold text-slate-900 dark:text-white text-xs">{attr.name}</span>
+                                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                                                    {(cfg.options || []).length} / {allOpts.length} activas
+                                                </span>
+                                            </div>
+                                            <div class="flex items-center gap-2">
+                                                <button
+                                                    type="button"
+                                                    onclick={() => selectAllOptionsForAttribute(attr)}
+                                                    class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 hover:text-[#4F46E5] dark:hover:text-[#06B6D4] transition-colors"
+                                                >
+                                                    {allSelected ? 'Quitar todas' : 'Seleccionar todas'}
+                                                </button>
+                                                <span class="text-slate-300 dark:text-slate-700">|</span>
+                                                <button
+                                                    type="button"
+                                                    onclick={() => {
+                                                        if (activeAddOptionAttrId === attr.id) {
+                                                            activeAddOptionAttrId = null;
+                                                            newOptionValue = '';
+                                                        } else {
+                                                            activeAddOptionAttrId = attr.id;
+                                                            newOptionValue = '';
+                                                        }
+                                                    }}
+                                                    class="text-[11px] text-[#4F46E5] dark:text-[#06B6D4] hover:underline font-bold transition-colors"
+                                                >
+                                                    {activeAddOptionAttrId === attr.id ? '✕ Cancelar' : '+ Opción'}
+                                                </button>
+                                                <span class="text-slate-300 dark:text-slate-700">|</span>
+                                                <button
+                                                    type="button"
+                                                    onclick={() => removeAttributeConfigFromProduct(attr.id)}
+                                                    class="text-[11px] text-rose-600 dark:text-rose-400 hover:underline font-semibold"
+                                                    title="Quitar atributo de este producto"
+                                                >
+                                                    Quitar
+                                                </button>
+                                            </div>
+                                        </div>
 
-                            {#if !productForm.variants || productForm.variants.length === 0}
-                                <div class="p-3 bg-slate-50 dark:bg-[#0B0F17] rounded-xl border border-dashed border-slate-200 dark:border-slate-700 text-center text-xs text-slate-400">
-                                    No hay variantes registradas. Haz clic en "+ Agregar Variante" para añadir una.
-                                </div>
-                            {/if}
+                                        <!-- Chips interactivos de opciones -->
+                                        <div class="flex flex-wrap gap-2">
+                                            {#each allOpts as opt (opt.id)}
+                                                {@const isEnabled = enabledMap.has(Number(opt.id))}
+                                                <button
+                                                    type="button"
+                                                    onclick={() => toggleAttributeOption(attr.id, opt.id)}
+                                                    class="px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors {isEnabled
+                                                        ? 'bg-[#4F46E5] text-white border-[#4F46E5] shadow-xs'
+                                                        : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-500'}"
+                                                >
+                                                    {isEnabled ? '✓ ' : ''}{opt.value}
+                                                </button>
+                                            {:else}
+                                                <span class="text-[11px] text-slate-400 italic">Este atributo aún no tiene opciones. Usa "+ Opción" para agregarlas.</span>
+                                            {/each}
+                                        </div>
 
-                            {#each productForm.variants as vRow, vIdx}
-                                <div class="p-3 bg-slate-50 dark:bg-[#0B0F17] rounded-xl border border-slate-200 dark:border-[#26334D] space-y-2.5">
-                                    <div class="flex items-center justify-between gap-3">
-                                        <div class="flex-1">
-                                            <label for="pf-v-name-{vIdx}" class="block font-semibold text-slate-600 dark:text-slate-400 text-[10px] uppercase mb-0.5">Nombre / Atributos de la Variante *</label>
-                                            <input
-                                                id="pf-v-name-{vIdx}"
-                                                type="text"
-                                                bind:value={vRow.name_label}
-                                                placeholder="Ej. Talla M / Azul"
-                                                required
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1 text-slate-900 dark:text-white font-bold text-xs"
-                                            />
-                                        </div>
-                                        <div class="flex items-center gap-2 pt-3 shrink-0">
-                                            <span class="text-[10px] text-slate-500 font-mono">#{vIdx + 1}</span>
-                                            <button
-                                                type="button"
-                                                onclick={() => removeVariantRow(vIdx)}
-                                                class="px-2 py-1 text-[11px] text-rose-600 hover:text-rose-800 dark:hover:text-rose-400 bg-rose-50 dark:bg-rose-950/30 rounded border border-rose-200 dark:border-rose-900/40 transition-colors font-medium"
-                                                title="Eliminar variante"
-                                            >
-                                                🗑️ Eliminar
-                                            </button>
-                                        </div>
-                                    </div>
-                                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
-                                        <div>
-                                            <label for="pf-v-sku-{vIdx}" class="block font-semibold text-slate-600 dark:text-slate-400 text-[11px] mb-1">Código / SKU</label>
-                                            <input
-                                                id="pf-v-sku-{vIdx}"
-                                                type="text"
-                                                placeholder="Ej. SKU-VAR-01"
-                                                bind:value={vRow.sku}
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-900 dark:text-white text-xs font-mono"
-                                            />
-                                        </div>
-                                        <div>
-                                            <label for="pf-v-delta-{vIdx}" class="block font-semibold text-slate-600 dark:text-slate-400 text-[11px] mb-1">Tiempo de producción (min)</label>
-                                            <input
-                                                id="pf-v-delta-{vIdx}"
-                                                type="number"
-                                                placeholder="0"
-                                                bind:value={vRow.production_minutes_delta}
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-amber-600 dark:text-amber-300 text-xs font-mono font-bold"
-                                                title="Delta de minutos (+/-) respecto al producto base"
-                                            />
-                                        </div>
-                                        {#if hasFinancialAccess}
-                                            <div>
-                                                <label for="pf-v-price-{vIdx}" class="block font-semibold text-slate-600 dark:text-slate-400 text-[11px] mb-1">Precio variante ($)</label>
-                                                <CurrencyInput
-                                                    id="pf-v-price-{vIdx}"
-                                                    bind:value={vRow.price_override}
-                                                    placeholder="Precio personalizado"
-                                                />
+                                        <!-- Ajuste de precio opcional (+$ COP) para las opciones habilitadas -->
+                                        {#if hasFinancialAccess && (cfg.options || []).length > 0}
+                                            <div class="pt-2 border-t border-slate-200/70 dark:border-[#26334D]/80">
+                                                <p class="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-2">
+                                                    Ajuste opcional de precio (+$ / -$ COP sobre el precio base, dejar en 0 si no aplica):
+                                                </p>
+                                                <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
+                                                    {#each cfg.options as enabledOpt (enabledOpt.option_id)}
+                                                        {@const optDef = allOpts.find((o) => Number(o.id) === Number(enabledOpt.option_id))}
+                                                        {#if optDef}
+                                                            <div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-xl p-2">
+                                                                <label
+                                                                    for="pf-opt-adj-{attr.id}-{optDef.id}"
+                                                                    class="block text-[10px] font-bold text-slate-700 dark:text-slate-300 truncate mb-1"
+                                                                >
+                                                                    {optDef.value} (+$ COP)
+                                                                </label>
+                                                                <input
+                                                                    id="pf-opt-adj-{attr.id}-{optDef.id}"
+                                                                    type="number"
+                                                                    step="500"
+                                                                    value={enabledOpt.price_adjustment ?? 0}
+                                                                    oninput={(e) => updateOptionPriceAdjustment(attr.id, optDef.id, e.target.value)}
+                                                                    class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#4F46E5]"
+                                                                />
+                                                            </div>
+                                                        {/if}
+                                                    {/each}
+                                                </div>
+                                            </div>
+                                        {/if}
+
+                                        {#if activeAddOptionAttrId === attr.id}
+                                            <div class="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800/80">
+                                                <label for="pf-inline-opt-{attr.id}" class="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">Nombre de la nueva opción (puedes separar varias por coma) *</label>
+                                                <div class="flex items-center gap-2">
+                                                    <input
+                                                        id="pf-inline-opt-{attr.id}"
+                                                        type="text"
+                                                        bind:value={newOptionValue}
+                                                        placeholder="Ej. S, M, L, XL ó Rojo, Azul"
+                                                        class="flex-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:border-[#4F46E5]"
+                                                        onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); handleSaveOptionInline(attr); } }}
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        onclick={() => handleSaveOptionInline(attr)}
+                                                        disabled={optionInlineLoading || !newOptionValue.trim()}
+                                                        class="px-3 py-1.5 bg-[#4F46E5] hover:bg-[#4338CA] disabled:opacity-50 text-white rounded-lg text-xs font-bold transition-colors shrink-0"
+                                                    >
+                                                        {optionInlineLoading ? '...' : 'Guardar'}
+                                                    </button>
+                                                </div>
                                             </div>
                                         {/if}
                                     </div>
-                                </div>
+                                {/if}
                             {/each}
                         </div>
                     {/if}

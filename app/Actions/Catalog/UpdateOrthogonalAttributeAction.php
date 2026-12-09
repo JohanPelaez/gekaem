@@ -39,10 +39,13 @@ class UpdateOrthogonalAttributeAction
                     }
                 }
 
-                // Verificar que ninguna opción removida esté en uso en variantes/productos existentes
+                // Verificar que ninguna opción removida esté en uso en productos o variantes existentes
                 foreach ($existingOptions as $existingId => $existingOption) {
                     if (!in_array((int) $existingId, $keptIds, true)) {
-                        if ($existingOption->variants()->exists()) {
+                        $usedInConfigs = DB::table('product_attribute_option_configs')
+                            ->where('orthogonal_attribute_option_id', (int) $existingId)
+                            ->exists();
+                        if ($usedInConfigs || $existingOption->variants()->exists()) {
                             throw new RuntimeException(
                                 "No puedes quitar la opción \"{$existingOption->value}\" porque está en uso en productos o variantes existentes."
                             );
@@ -94,12 +97,17 @@ class UpdateOrthogonalAttributeAction
             'options' => fn ($query) => $query->withCount('variants')->orderBy('id'),
         ]);
 
-        $usageCount = (int) DB::table('product_variant_options as pvo')
+        $configProdIds = DB::table('product_attribute_configs')
+            ->where('orthogonal_attribute_id', $fresh->id)
+            ->pluck('product_id');
+
+        $legacyProdIds = DB::table('product_variant_options as pvo')
             ->join('orthogonal_attribute_options as oao', 'oao.id', '=', 'pvo.orthogonal_attribute_option_id')
             ->join('product_variants as pv', 'pv.id', '=', 'pvo.product_variant_id')
             ->where('oao.orthogonal_attribute_id', $fresh->id)
-            ->distinct('pv.product_id')
-            ->count('pv.product_id');
+            ->pluck('pv.product_id');
+
+        $usageCount = $configProdIds->concat($legacyProdIds)->unique()->count();
 
         $fresh->setAttribute('usage_count', $usageCount);
         $fresh->setAttribute('products_count', $usageCount);

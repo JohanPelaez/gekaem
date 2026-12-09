@@ -22,10 +22,13 @@ class ProductionTask extends Model
     protected $fillable = [
         'tenant_id',
         'order_id',
+        'product_id',
         'product_variant_id',
         'workflow_id',
         'current_stage_id',
         'item_name_snapshot',
+        'selected_attributes',
+        'variant_summary',
         'quantity',
         'unit_price',
         'discount_percentage',
@@ -53,6 +56,7 @@ class ProductionTask extends Model
     protected function casts(): array
     {
         return [
+            'selected_attributes' => 'array',
             'quantity' => 'decimal:2',
             'unit_price' => 'decimal:2',
             'discount_percentage' => 'decimal:2',
@@ -85,6 +89,16 @@ class ProductionTask extends Model
     public function order(): BelongsTo
     {
         return $this->belongsTo(Order::class);
+    }
+
+    /**
+     * Get the base product for this task.
+     *
+     * @return BelongsTo<Product, ProductionTask>
+     */
+    public function product(): BelongsTo
+    {
+        return $this->belongsTo(Product::class)->withTrashed();
     }
 
     /**

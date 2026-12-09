@@ -75,6 +75,198 @@
         voucher: null,
     });
 
+    // Estado del constructor ágil de ítems (Just-in-Time)
+    let builderProductId = $state('');
+    let builderSelectedOptions = $state({}); // { [attribute_id]: option_id (string) }
+    let builderQuantity = $state(1);
+    let builderUnitPrice = $state(0);
+    let builderDiscount = $state(0);
+    let builderIsManualPrice = $state(false);
+    let builderError = $state('');
+    let editingItemIndex = $state(null);
+
+    let builderProduct = $derived.by(() => {
+        if (!builderProductId) return null;
+        return localProducts.find((p) => Number(p.id) === Number(builderProductId)) || null;
+    });
+
+    let builderConfiguredAttributes = $derived.by(() => {
+        if (!builderProduct) return [];
+        return builderProduct.configured_attributes || builderProduct.configuredAttributes || [];
+    });
+
+    let builderSuggestedPrice = $derived.by(() => {
+        if (!builderProduct) return 0;
+        let total = Number(builderProduct.base_price || 0);
+        for (const attr of builderConfiguredAttributes) {
+            const chosenOptId = Number(builderSelectedOptions[attr.id] || 0);
+            if (!chosenOptId) continue;
+            const optObj = (attr.enabled_options || []).find((o) => Number(o.id) === chosenOptId);
+            if (optObj) {
+                total += Number(optObj.price_adjustment || 0);
+            }
+        }
+        return Math.max(0, Math.round(total));
+    });
+
+    function resetBuilder(keepProduct = false) {
+        if (!keepProduct) {
+            builderProductId = localProducts[0]?.id ? String(localProducts[0].id) : '';
+        }
+        builderSelectedOptions = {};
+        builderQuantity = 1;
+        builderDiscount = 0;
+        builderIsManualPrice = false;
+        builderError = '';
+        editingItemIndex = null;
+
+        const prod = localProducts.find((p) => Number(p.id) === Number(builderProductId));
+        builderUnitPrice = Math.round(Number(prod?.base_price || 0));
+    }
+
+    function handleBuilderProductChange(newProductId) {
+        builderProductId = String(newProductId || '');
+        builderSelectedOptions = {};
+        builderIsManualPrice = false;
+        builderError = '';
+        const prod = localProducts.find((p) => Number(p.id) === Number(builderProductId));
+        builderUnitPrice = Math.round(Number(prod?.base_price || 0));
+    }
+
+    function handleBuilderOptionChange(attrId, optionId) {
+        builderSelectedOptions = {
+            ...builderSelectedOptions,
+            [attrId]: String(optionId || ''),
+        };
+        builderError = '';
+        if (!builderIsManualPrice) {
+            // Recalcular precio sugerido con los ajustes de las opciones seleccionadas
+            let total = Number(builderProduct?.base_price || 0);
+            for (const attr of builderConfiguredAttributes) {
+                const chosenId = Number(
+                    Number(attr.id) === Number(attrId)
+                        ? optionId
+                        : (builderSelectedOptions[attr.id] || 0)
+                );
+                if (!chosenId) continue;
+                const optObj = (attr.enabled_options || []).find((o) => Number(o.id) === chosenId);
+                if (optObj) {
+                    total += Number(optObj.price_adjustment || 0);
+                }
+            }
+            builderUnitPrice = Math.max(0, Math.round(total));
+        }
+    }
+
+    function handleBuilderPriceInput(rawVal) {
+        builderUnitPrice = rawVal === '' ? 0 : Math.max(0, Number(rawVal) || 0);
+        builderIsManualPrice = true;
+    }
+
+    function restoreSuggestedPrice() {
+        builderUnitPrice = builderSuggestedPrice;
+        builderIsManualPrice = false;
+    }
+
+    function addOrUpdateBuilderItem() {
+        builderError = '';
+        if (!builderProduct) {
+            builderError = 'Selecciona un producto base primero.';
+            return;
+        }
+
+        const chosenAttributes = [];
+        for (const attr of builderConfiguredAttributes) {
+            const chosenOptId = Number(builderSelectedOptions[attr.id] || 0);
+            if (!chosenOptId && attr.is_required !== false) {
+                builderError = `Selecciona una opción para "${attr.name}".`;
+                return;
+            }
+            if (chosenOptId) {
+                const optObj = (attr.enabled_options || []).find((o) => Number(o.id) === chosenOptId);
+                if (optObj) {
+                    chosenAttributes.push({
+                        attribute_id: Number(attr.id),
+                        attribute_name: attr.name,
+                        option_id: Number(optObj.id),
+                        option_value: optObj.value,
+                        price_adjustment: Number(optObj.price_adjustment || 0),
+                    });
+                }
+            }
+        }
+
+        const variantSummary = chosenAttributes.length > 0
+            ? chosenAttributes.map((a) => `${a.attribute_name}: ${a.option_value}`).join(' · ')
+            : null;
+
+        const qty = Math.max(1, Math.round(Number(builderQuantity) || 1));
+        const unitPrice = Math.max(0, Number(builderUnitPrice) || 0);
+        const discount = Math.min(100, Math.max(0, Number(builderDiscount) || 0));
+
+        if (editingItemIndex !== null && orderForm.items[editingItemIndex]) {
+            const existing = orderForm.items[editingItemIndex];
+            orderForm.items = orderForm.items.map((item, idx) =>
+                idx === editingItemIndex
+                    ? {
+                        ...existing,
+                        product_id: Number(builderProduct.id),
+                        product_name: builderProduct.name,
+                        product_variant_id: null,
+                        selected_attributes: chosenAttributes,
+                        variant_summary: variantSummary,
+                        quantity: qty,
+                        unit_price: unitPrice,
+                        discount_percentage: discount,
+                    }
+                    : item
+            );
+            resetBuilder(true);
+            return;
+        }
+
+        orderForm.items = [
+            ...orderForm.items,
+            {
+                id: null,
+                product_id: Number(builderProduct.id),
+                product_name: builderProduct.name,
+                product_variant_id: null,
+                selected_attributes: chosenAttributes,
+                variant_summary: variantSummary,
+                quantity: qty,
+                unit_price: unitPrice,
+                discount_percentage: discount,
+            },
+        ];
+
+        // Flujo rápido multi-talla: conserva el Producto Base y limpia solo los selectores de atributos
+        resetBuilder(true);
+    }
+
+    function startEditingItem(idx) {
+        const item = orderForm.items[idx];
+        if (!item) return;
+        editingItemIndex = idx;
+        builderProductId = String(item.product_id || '');
+        const nextSel = {};
+        for (const a of item.selected_attributes || []) {
+            if (a.attribute_id && a.option_id) {
+                nextSel[a.attribute_id] = String(a.option_id);
+            }
+        }
+        builderSelectedOptions = nextSel;
+        builderQuantity = Math.max(1, Math.round(Number(item.quantity) || 1));
+        builderUnitPrice = Number(item.unit_price || 0);
+        builderDiscount = Number(item.discount_percentage || 0);
+        builderIsManualPrice = true;
+        builderError = '';
+    }
+
+    function cancelEditingItem() {
+        resetBuilder(true);
+    }
+
     // Gestión de abonos y cobros programados adentro del modal en modo edición
     let localPayments = $state([]);
     let localPaymentSchedules = $state([]);
@@ -115,56 +307,49 @@
                     localPayments = [...(currentOrder.payments || [])];
                     localPaymentSchedules = [...(currentOrder.payment_schedules || currentOrder.paymentSchedules || [])];
 
-                    // C. Mostrar TODOS los Productos al Editar Pedido
+                    // Cargar todas las líneas del pedido (compatibles con nuevo modelo y legacy)
                     const tasks = currentOrder.production_tasks || currentOrder.productionTasks || currentOrder.tasks || [];
-                    if (tasks.length > 0) {
-                        orderForm.items = tasks.map((task) => {
-                            const variant = task.product_variant || task.productVariant || {};
-                            const taskProduct = variant.product || task.product || null;
-                            let resolvedProductId = variant.product_id || taskProduct?.id || '';
+                    orderForm.items = tasks.map((task) => {
+                        const variant = task.product_variant || task.productVariant || null;
+                        const taskProduct = task.product || variant?.product || null;
+                        const resolvedProductId = task.product_id || variant?.product_id || taskProduct?.id || '';
 
-                            let existingProd = localProducts.find((p) =>
-                                (resolvedProductId && p.id == resolvedProductId) ||
-                                (p.variants || []).some((v) => v.id == task.product_variant_id)
-                            );
+                        let existingProd = localProducts.find((p) => Number(p.id) === Number(resolvedProductId));
+                        if (!existingProd && taskProduct) {
+                            existingProd = { ...taskProduct };
+                            localProducts = [...localProducts, existingProd];
+                        }
 
-                            // Inyectar producto o variante en localProducts si no estaba presente
-                            if (!existingProd && taskProduct) {
-                                existingProd = {
-                                    ...taskProduct,
-                                    variants: taskProduct.variants && taskProduct.variants.length > 0
-                                        ? taskProduct.variants
-                                        : (variant.id ? [variant] : []),
-                                };
-                                localProducts = [...localProducts, existingProd];
-                            } else if (existingProd && variant.id && !(existingProd.variants || []).some((v) => v.id == variant.id)) {
-                                existingProd.variants = [...(existingProd.variants || []), variant];
-                            }
+                        const selectedAttrs = Array.isArray(task.selected_attributes) ? task.selected_attributes : [];
+                        let variantSummary = task.variant_summary || null;
+                        if (!variantSummary && selectedAttrs.length > 0) {
+                            variantSummary = selectedAttrs.map((a) => `${a.attribute_name}: ${a.option_value}`).join(' · ');
+                        } else if (!variantSummary && variant?.name_label && variant.name_label.toLowerCase() !== 'estándar' && variant.name_label.toLowerCase() !== 'estandar') {
+                            variantSummary = variant.name_label;
+                        }
 
-                            resolvedProductId = resolvedProductId || existingProd?.id || '';
+                        const baseUnitPrice = task.unit_price !== null && task.unit_price !== undefined && Number(task.unit_price) >= 0
+                            ? Number(task.unit_price)
+                            : Number(variant?.price_override ?? existingProd?.base_price ?? 0);
 
-                            const baseUnitPrice = task.unit_price !== null && task.unit_price !== undefined && Number(task.unit_price) > 0
-                                ? Number(task.unit_price)
-                                : Number(variant.price_override ?? existingProd?.base_price ?? 0);
-
-                            return {
-                                id: task.id,
-                                product_id: resolvedProductId,
-                                product_variant_id: task.product_variant_id || variant.id || '',
-                                quantity: Math.max(1, Math.round(Number(task.quantity)) || 1),
-                                unit_price: baseUnitPrice,
-                                discount_percentage: Number(task.discount_percentage) || 0,
-                            };
-                        });
-                    } else if (localProducts.length > 0) {
-                        orderForm.items = [];
-                        addItem();
-                    }
+                        return {
+                            id: task.id,
+                            product_id: resolvedProductId ? Number(resolvedProductId) : '',
+                            product_name: existingProd?.name || taskProduct?.name || task.item_name_snapshot || 'Producto',
+                            product_variant_id: task.product_variant_id || variant?.id || null,
+                            selected_attributes: selectedAttrs,
+                            variant_summary: variantSummary,
+                            quantity: Math.max(1, Math.round(Number(task.quantity)) || 1),
+                            unit_price: baseUnitPrice,
+                            discount_percentage: Number(task.discount_percentage) || 0,
+                        };
+                    });
 
                     orderForm.has_initial_deposit = false;
                     orderForm.initial_deposit = '';
                     orderForm.payment_method = 'transfer';
                     orderForm.voucher = null;
+                    resetBuilder(false);
                 } else {
                     orderForm.id = null;
                     orderForm.customer_id = localCustomers[0]?.id ?? '';
@@ -180,10 +365,7 @@
                     orderForm.initial_deposit = '';
                     orderForm.payment_method = 'transfer';
                     orderForm.voucher = null;
-
-                    if (localProducts.length > 0) {
-                        addItem();
-                    }
+                    resetBuilder(false);
                 }
             });
         } else if (!currentlyOpen) {
@@ -199,43 +381,13 @@
         onCustomerCreated(created);
     }
 
-    function addItem() {
-        if (localProducts.length === 0) return;
-        const firstProd = localProducts[0];
-        const firstVariant = firstProd.variants?.[0] ?? null;
-
-        orderForm.items = [
-            ...orderForm.items,
-            {
-                id: null,
-                product_id: firstProd.id,
-                product_variant_id: firstVariant?.id ?? '',
-                quantity: 1,
-                unit_price: Number(firstVariant?.price_override ?? firstProd.base_price ?? 0),
-                discount_percentage: 0,
-            },
-        ];
-    }
-
     function removeItem(index) {
-        orderForm.items = orderForm.items.filter((_, i) => i !== index);
-    }
-
-    function onProductChange(item, productId) {
-        item.product_id = Number(productId);
-        const prod = localProducts.find((p) => p.id === Number(productId));
-        const firstVariant = prod?.variants?.[0] ?? null;
-        item.product_variant_id = firstVariant?.id ?? '';
-        item.unit_price = Number(firstVariant?.price_override ?? prod?.base_price ?? 0);
-    }
-
-    function onVariantChange(item, variantId) {
-        item.product_variant_id = Number(variantId);
-        const prod = localProducts.find((p) => p.id === Number(item.product_id));
-        const variant = prod?.variants?.find((v) => v.id === Number(variantId));
-        if (variant) {
-            item.unit_price = Number(variant.price_override ?? prod?.base_price ?? 0);
+        if (editingItemIndex === index) {
+            cancelEditingItem();
+        } else if (editingItemIndex !== null && index < editingItemIndex) {
+            editingItemIndex -= 1;
         }
+        orderForm.items = orderForm.items.filter((_, i) => i !== index);
     }
 
     function openCreateProductModal() {
@@ -244,33 +396,10 @@
 
     function handleProductCreated(newProduct) {
         if (!newProduct) return;
-        if (!localProducts.some((p) => p.id === newProduct.id)) {
+        if (!localProducts.some((p) => Number(p.id) === Number(newProduct.id))) {
             localProducts = [...localProducts, newProduct];
         }
-        const defaultVariant = newProduct.variants?.[0] ?? null;
-        const unitPrice = defaultVariant?.price_override !== null && defaultVariant?.price_override !== undefined && defaultVariant?.price_override !== ''
-            ? Number(defaultVariant.price_override)
-            : Number(newProduct.base_price || 0);
-
-        const lastItemIdx = orderForm.items.length - 1;
-        if (lastItemIdx >= 0 && (!orderForm.items[lastItemIdx].product_id || orderForm.items[lastItemIdx].product_id === '')) {
-            orderForm.items[lastItemIdx].product_id = newProduct.id;
-            orderForm.items[lastItemIdx].product_variant_id = defaultVariant?.id ?? '';
-            orderForm.items[lastItemIdx].unit_price = unitPrice;
-            orderForm.items[lastItemIdx].discount_percentage = 0;
-        } else {
-            orderForm.items = [
-                ...orderForm.items,
-                {
-                    id: null,
-                    product_id: newProduct.id,
-                    product_variant_id: defaultVariant?.id ?? '',
-                    quantity: 1,
-                    unit_price: unitPrice,
-                    discount_percentage: 0,
-                },
-            ];
-        }
+        handleBuilderProductChange(newProduct.id);
         onProductCreated(newProduct);
     }
 
@@ -289,7 +418,7 @@
     let totalAmount = $derived.by(() => {
         let sum = 0;
         for (const item of orderForm.items) {
-            if (!item.product_variant_id || !item.quantity) continue;
+            if ((!item.product_id && !item.product_variant_id) || !item.quantity) continue;
             sum += calculateItemSubtotal(item);
         }
         return sum;
@@ -380,10 +509,15 @@
                 notes: orderForm.notes ?? '',
                 items: orderForm.items.map((item) => ({
                     id: item.id ? Number(item.id) : null,
-                    product_variant_id: Number(item.product_variant_id),
+                    product_id: item.product_id ? Number(item.product_id) : null,
+                    product_variant_id: item.product_variant_id ? Number(item.product_variant_id) : null,
                     quantity: Math.max(1, Math.round(Number(item.quantity)) || 1),
                     unit_price: Number(item.unit_price || 0),
                     discount_percentage: Number(item.discount_percentage || 0),
+                    selected_attributes: (item.selected_attributes || []).map((a) => ({
+                        attribute_id: Number(a.attribute_id),
+                        option_id: Number(a.option_id),
+                    })),
                 })),
             }, {
                 preserveScroll: true,
@@ -416,11 +550,19 @@
         }
 
         orderForm.items.forEach((item, index) => {
-            formData.append(`items[${index}][product_id]`, String(item.product_id));
-            formData.append(`items[${index}][product_variant_id]`, String(item.product_variant_id));
+            if (item.product_id) {
+                formData.append(`items[${index}][product_id]`, String(item.product_id));
+            }
+            if (item.product_variant_id) {
+                formData.append(`items[${index}][product_variant_id]`, String(item.product_variant_id));
+            }
             formData.append(`items[${index}][quantity]`, String(item.quantity));
             formData.append(`items[${index}][unit_price]`, String(item.unit_price || 0));
             formData.append(`items[${index}][discount_percentage]`, String(item.discount_percentage || 0));
+            (item.selected_attributes || []).forEach((attr, aIdx) => {
+                formData.append(`items[${index}][selected_attributes][${aIdx}][attribute_id]`, String(attr.attribute_id));
+                formData.append(`items[${index}][selected_attributes][${aIdx}][option_id]`, String(attr.option_id));
+            });
         });
 
         router.post('/orders', formData, {
@@ -530,187 +672,286 @@
                     />
                 </div>
 
-                <!-- RENGLONES DE PRODUCTOS -->
+                <!-- CONSTRUCTOR ÁGIL DE PRODUCTOS DEL PEDIDO (JUST-IN-TIME) -->
                 <div class="space-y-3 pt-2 border-t border-slate-200 dark:border-[#26334D]">
-                    <div class="flex items-center justify-between">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
                         <div>
                             <span class="font-bold text-slate-900 dark:text-white text-xs">Productos del Pedido</span>
-                            <p class="text-[11px] text-[#64748B] dark:text-slate-400">Agrega las variantes y cantidades solicitadas.</p>
+                            <p class="text-[11px] text-[#64748B] dark:text-slate-400">
+                                Elige un producto base, selecciona sus atributos individuales y agrégalo al pedido en segundos.
+                            </p>
                         </div>
-                        <div class="flex items-center gap-2">
-                            <button
-                                type="button"
-                                onclick={openCreateProductModal}
-                                class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[#4F46E5] dark:text-[#06B6D4] font-semibold text-xs border border-slate-200 dark:border-slate-700 flex items-center gap-1 transition-colors"
-                                title="Crear un producto nuevo con receta BOM y variantes"
-                            >
-                                <span>+</span>
-                                <span>Nuevo Producto</span>
-                            </button>
-                            <button
-                                type="button"
-                                onclick={addItem}
-                                disabled={localProducts.length === 0}
-                                class="px-3 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-emerald-600 dark:text-emerald-400 font-semibold text-xs border border-slate-200 dark:border-slate-700 flex items-center gap-1.5 disabled:opacity-50"
-                            >
-                                <span>+</span>
-                                <span>Agregar Renglón</span>
-                            </button>
-                        </div>
+                        <button
+                            type="button"
+                            onclick={openCreateProductModal}
+                            class="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[#4F46E5] dark:text-[#06B6D4] font-semibold text-xs border border-slate-200 dark:border-slate-700 flex items-center gap-1 transition-colors"
+                            title="Crear un producto base nuevo"
+                        >
+                            <span>+</span>
+                            <span>Nuevo Producto</span>
+                        </button>
                     </div>
 
+                    <!-- Panel Constructor de Línea -->
+                    <div class="p-3.5 bg-slate-50 dark:bg-[#0B0F17] rounded-2xl border {editingItemIndex !== null ? 'border-[#4F46E5] ring-2 ring-[#4F46E5]/15' : 'border-slate-200 dark:border-[#26334D]'} space-y-3">
+                        {#if editingItemIndex !== null}
+                            <div class="flex items-center justify-between text-[11px] font-bold text-[#4F46E5] dark:text-[#06B6D4]">
+                                <span>✏️ Editando línea #{editingItemIndex + 1} del pedido</span>
+                                <button
+                                    type="button"
+                                    onclick={cancelEditingItem}
+                                    class="text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white underline"
+                                >
+                                    Cancelar edición
+                                </button>
+                            </div>
+                        {/if}
+
+                        <!-- 1. Selector de Producto Base -->
+                        <div>
+                            <label for="ord-builder-product" class="block font-semibold text-slate-700 dark:text-slate-300 text-[11px] mb-1">
+                                Producto *
+                            </label>
+                            <select
+                                id="ord-builder-product"
+                                value={builderProductId}
+                                onchange={(e) => handleBuilderProductChange(e.target.value)}
+                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-3 py-2 text-slate-900 dark:text-white text-xs font-medium focus:outline-none focus:border-[#4F46E5]"
+                            >
+                                <option value="">-- Selecciona un Producto Base --</option>
+                                {#each localProducts as p (p.id)}
+                                    <option value={String(p.id)}>
+                                        {p.name}{hasFinancialAccess ? ` — ${formatCurrency(p.base_price)}` : ''}
+                                    </option>
+                                {/each}
+                            </select>
+                        </div>
+
+                        <!-- 2. Selectores Individuales por Atributo -->
+                        {#if builderProduct && builderConfiguredAttributes.length > 0}
+                            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                                {#each builderConfiguredAttributes as attr (attr.id)}
+                                    <div>
+                                        <label
+                                            for="ord-builder-attr-{attr.id}"
+                                            class="block font-semibold text-slate-700 dark:text-slate-300 text-[11px] mb-1"
+                                        >
+                                            {attr.name}{attr.is_required !== false ? ' *' : ''}
+                                        </label>
+                                        <select
+                                            id="ord-builder-attr-{attr.id}"
+                                            value={builderSelectedOptions[attr.id] || ''}
+                                            onchange={(e) => handleBuilderOptionChange(attr.id, e.target.value)}
+                                            class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-2 text-slate-900 dark:text-white text-xs focus:outline-none focus:border-[#4F46E5]"
+                                        >
+                                            <option value="">-- Elegir {attr.name} --</option>
+                                            {#each attr.enabled_options || [] as opt (opt.id)}
+                                                <option value={String(opt.id)}>
+                                                    {opt.value}{#if hasFinancialAccess && Number(opt.price_adjustment || 0) !== 0} ({Number(opt.price_adjustment) > 0 ? '+' : ''}{formatCurrency(opt.price_adjustment)}){/if}
+                                                </option>
+                                            {/each}
+                                        </select>
+                                    </div>
+                                {/each}
+                            </div>
+                        {/if}
+
+                        <!-- 3. Precio Unitario Editable, Cantidad, Descuento y Botón Agregar -->
+                        <div class="grid grid-cols-2 sm:grid-cols-12 gap-2.5 items-end">
+                            {#if hasFinancialAccess}
+                                <div class="col-span-2 sm:col-span-4">
+                                    <div class="flex items-center justify-between gap-1 mb-1">
+                                        <label for="ord-builder-price" class="font-semibold text-slate-700 dark:text-slate-300 text-[11px]">
+                                            Precio Unitario (COP) *
+                                        </label>
+                                        {#if builderIsManualPrice && Number(builderUnitPrice) !== Number(builderSuggestedPrice)}
+                                            <button
+                                                type="button"
+                                                onclick={restoreSuggestedPrice}
+                                                class="text-[10px] font-bold text-[#4F46E5] dark:text-[#06B6D4] hover:underline"
+                                                title="Restaurar precio sugerido ({formatCurrency(builderSuggestedPrice)})"
+                                            >
+                                                Restaurar sugerido
+                                            </button>
+                                        {/if}
+                                    </div>
+                                    <input
+                                        id="ord-builder-price"
+                                        type="number"
+                                        min="0"
+                                        step="100"
+                                        value={builderUnitPrice}
+                                        oninput={(e) => handleBuilderPriceInput(e.target.value)}
+                                        class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-2 text-slate-900 dark:text-white text-xs font-mono font-semibold focus:outline-none focus:border-[#4F46E5]"
+                                    />
+                                </div>
+                            {/if}
+
+                            <div class="{hasFinancialAccess ? 'col-span-1 sm:col-span-2' : 'col-span-1 sm:col-span-4'}">
+                                <label for="ord-builder-qty" class="block font-semibold text-slate-700 dark:text-slate-300 text-[11px] mb-1">
+                                    Cantidad *
+                                </label>
+                                <input
+                                    id="ord-builder-qty"
+                                    type="number"
+                                    step="1"
+                                    min="1"
+                                    bind:value={builderQuantity}
+                                    oninput={(e) => (builderQuantity = Math.max(1, Math.round(Number(e.target.value)) || 1))}
+                                    class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-2 text-slate-900 dark:text-white text-xs font-mono font-bold text-center focus:outline-none focus:border-[#4F46E5]"
+                                />
+                            </div>
+
+                            {#if hasFinancialAccess}
+                                <div class="col-span-1 sm:col-span-2">
+                                    <label for="ord-builder-disc" class="block font-semibold text-slate-700 dark:text-slate-300 text-[11px] mb-1">
+                                        Desc. (%)
+                                    </label>
+                                    <input
+                                        id="ord-builder-disc"
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        step="0.5"
+                                        bind:value={builderDiscount}
+                                        class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-2 text-amber-600 dark:text-amber-300 text-xs font-mono font-semibold focus:outline-none focus:border-[#4F46E5]"
+                                    />
+                                </div>
+                            {/if}
+
+                            <div class="{hasFinancialAccess ? 'col-span-2 sm:col-span-4' : 'col-span-1 sm:col-span-8'}">
+                                <button
+                                    type="button"
+                                    onclick={addOrUpdateBuilderItem}
+                                    disabled={!builderProduct}
+                                    class="w-full px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors"
+                                >
+                                    <span>{editingItemIndex !== null ? '✓' : '+'}</span>
+                                    <span>{editingItemIndex !== null ? 'Actualizar Línea' : 'Agregar al Pedido'}</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        {#if builderError}
+                            <div class="text-[11px] text-rose-600 dark:text-rose-400 font-semibold flex items-center gap-1.5">
+                                <span>⚠️</span>
+                                <span>{builderError}</span>
+                            </div>
+                        {/if}
+                    </div>
+
+                    <!-- Resumen de Líneas Agregadas al Pedido -->
                     {#if orderForm.items.length === 0}
-                        <div class="p-6 text-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-slate-400 text-xs">
-                            Agrega al menos un producto al pedido.
+                        <div class="p-5 text-center border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-2xl text-slate-400 text-xs">
+                            Aún no has agregado productos a este pedido. Selecciona un producto arriba y haz clic en <strong>"+ Agregar al Pedido"</strong>.
                         </div>
                     {:else}
                         <div class="space-y-2">
+                            <div class="flex items-center justify-between text-[11px] font-bold text-slate-500 dark:text-slate-400 px-1">
+                                <span>Líneas del Pedido ({orderForm.items.length})</span>
+                                <span>Puedes editar cantidad/precio en línea o pulsar ✏️ para cambiar atributos</span>
+                            </div>
+
                             {#each orderForm.items as item, idx}
-                                {@const selectedProd = localProducts.find((p) => p.id == item.product_id)}
-                                <div class="p-3 bg-slate-50 dark:bg-[#0B0F17] rounded-xl border border-slate-200 dark:border-[#26334D] grid grid-cols-12 gap-2.5 items-end">
+                                <div class="p-3 bg-white dark:bg-[#0B0F17] rounded-xl border {editingItemIndex === idx ? 'border-[#4F46E5] bg-indigo-50/30 dark:bg-indigo-950/20' : 'border-slate-200 dark:border-[#26334D]'} grid grid-cols-12 gap-2.5 items-end">
+                                    <!-- Producto y Atributos -->
+                                    <div class="col-span-12 {hasFinancialAccess ? 'sm:col-span-4' : 'sm:col-span-8'} min-w-0">
+                                        <span class="font-bold text-slate-900 dark:text-white text-xs block truncate">
+                                            {item.product_name || localProducts.find((p) => Number(p.id) === Number(item.product_id))?.name || 'Producto'}
+                                        </span>
+                                        {#if item.variant_summary}
+                                            <span class="inline-block mt-1 px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-50 dark:bg-indigo-500/15 text-[#4F46E5] dark:text-indigo-300 border border-indigo-200/70 dark:border-indigo-500/30">
+                                                {item.variant_summary}
+                                            </span>
+                                        {:else}
+                                            <span class="text-[10px] text-slate-400 italic">Sin atributos</span>
+                                        {/if}
+                                    </div>
+
+                                    <!-- Cantidad inline -->
+                                    <div class="col-span-4 {hasFinancialAccess ? 'sm:col-span-2' : 'sm:col-span-2'}">
+                                        <label for="ord-line-qty-{idx}" class="block text-[10px] font-bold uppercase text-[#64748B] dark:text-slate-400 mb-1">Cant.</label>
+                                        <input
+                                            id="ord-line-qty-{idx}"
+                                            type="number"
+                                            step="1"
+                                            min="1"
+                                            bind:value={item.quantity}
+                                            oninput={(e) => (item.quantity = Math.max(1, Math.round(Number(e.target.value)) || 1))}
+                                            required
+                                            class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-slate-900 dark:text-white text-xs font-mono font-bold text-center focus:outline-none focus:border-[#4F46E5]"
+                                        />
+                                    </div>
+
                                     {#if hasFinancialAccess}
-                                        <!-- PRODUCTO (col-span-12 sm:col-span-3) -->
-                                        <div class="col-span-12 sm:col-span-3 min-w-0">
-                                            <label for="modal-prod-sel-{idx}" class="text-[10px] text-[#64748B] dark:text-slate-400 uppercase font-bold block mb-1 truncate">Producto</label>
-                                            <select
-                                                id="modal-prod-sel-{idx}"
-                                                bind:value={item.product_id}
-                                                onchange={(e) => onProductChange(item, e.target.value)}
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-slate-900 dark:text-white text-xs truncate focus:outline-none focus:border-[#4F46E5]"
-                                            >
-                                                {#each localProducts as p}
-                                                    <option value={p.id}>{p.name}</option>
-                                                {/each}
-                                            </select>
-                                        </div>
-
-                                        <!-- VARIANTE (col-span-6 sm:col-span-2) -->
-                                        <div class="col-span-6 sm:col-span-2 min-w-0">
-                                            <label for="modal-var-sel-{idx}" class="text-[10px] text-[#64748B] dark:text-slate-400 uppercase font-bold block mb-1 truncate">Variante</label>
-                                            <select
-                                                id="modal-var-sel-{idx}"
-                                                bind:value={item.product_variant_id}
-                                                onchange={(e) => onVariantChange(item, e.target.value)}
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-slate-900 dark:text-white text-xs font-mono truncate focus:outline-none focus:border-[#4F46E5]"
-                                            >
-                                                {#each selectedProd?.variants ?? [] as v}
-                                                    <option value={v.id}>
-                                                        {v.name_label}
-                                                    </option>
-                                                {/each}
-                                            </select>
-                                        </div>
-
-                                        <!-- CANTIDAD (col-span-6 sm:col-span-1) -->
-                                        <div class="col-span-6 sm:col-span-1 min-w-0">
-                                            <label for="modal-qty-sel-{idx}" class="text-[10px] text-[#64748B] dark:text-slate-400 uppercase font-bold block mb-1 truncate">Cant.</label>
+                                        <!-- Precio Unitario inline -->
+                                        <div class="col-span-4 sm:col-span-2">
+                                            <label for="ord-line-price-{idx}" class="block text-[10px] font-bold uppercase text-[#64748B] dark:text-slate-400 mb-1">Precio Unit.</label>
                                             <input
-                                                id="modal-qty-sel-{idx}"
-                                                type="number"
-                                                step="1"
-                                                min="1"
-                                                bind:value={item.quantity}
-                                                oninput={(e) => item.quantity = Math.max(1, Math.round(Number(e.target.value)) || 1)}
-                                                required
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-slate-900 dark:text-white text-xs font-mono font-bold text-center focus:outline-none focus:border-[#4F46E5]"
-                                            />
-                                        </div>
-
-                                        <!-- PRECIO UNIT. (col-span-4 sm:col-span-2) -->
-                                        <div class="col-span-4 sm:col-span-2 min-w-0">
-                                            <label for="modal-price-sel-{idx}" class="text-[10px] text-[#64748B] dark:text-slate-400 uppercase font-bold block mb-1 truncate">Precio Unit.</label>
-                                            <input
-                                                id="modal-price-sel-{idx}"
+                                                id="ord-line-price-{idx}"
                                                 type="number"
                                                 min="0"
-                                                step="1"
+                                                step="100"
                                                 bind:value={item.unit_price}
-                                                placeholder="0"
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-slate-900 dark:text-slate-200 text-xs font-mono font-medium focus:outline-none focus:border-[#4F46E5]"
+                                                class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-slate-900 dark:text-slate-200 text-xs font-mono font-medium focus:outline-none focus:border-[#4F46E5]"
                                             />
                                         </div>
 
-                                        <!-- DESC. (%) (col-span-4 sm:col-span-2) -->
-                                        <div class="col-span-4 sm:col-span-2 min-w-0">
-                                            <label for="modal-disc-sel-{idx}" class="text-[10px] text-[#64748B] dark:text-slate-400 uppercase font-bold block mb-1 truncate">Desc. (%)</label>
+                                        <!-- Descuento inline -->
+                                        <div class="col-span-4 sm:col-span-1">
+                                            <label for="ord-line-disc-{idx}" class="block text-[10px] font-bold uppercase text-[#64748B] dark:text-slate-400 mb-1">Desc%</label>
                                             <input
-                                                id="modal-disc-sel-{idx}"
+                                                id="ord-line-disc-{idx}"
                                                 type="number"
                                                 min="0"
                                                 max="100"
-                                                step="0.01"
+                                                step="0.5"
                                                 bind:value={item.discount_percentage}
-                                                placeholder="0"
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-amber-600 dark:text-amber-300 text-xs font-mono font-medium focus:outline-none focus:border-[#4F46E5]"
+                                                class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-1.5 py-1.5 text-amber-600 dark:text-amber-300 text-xs font-mono font-medium focus:outline-none focus:border-[#4F46E5]"
                                             />
                                         </div>
 
-                                        <!-- SUBTOTAL + BORRAR (col-span-4 sm:col-span-2) -->
-                                        <div class="col-span-4 sm:col-span-2 min-w-0 flex items-center gap-1.5">
+                                        <!-- Subtotal + Acciones -->
+                                        <div class="col-span-12 sm:col-span-3 flex items-end justify-between gap-1.5">
                                             <div class="flex-1 min-w-0">
-                                                <span class="text-[10px] text-[#64748B] dark:text-slate-400 uppercase font-bold block mb-1 truncate">Subtotal</span>
-                                                <div class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-emerald-600 dark:text-emerald-400 text-xs font-mono font-bold truncate">
+                                                <span class="block text-[10px] font-bold uppercase text-[#64748B] dark:text-slate-400 mb-1">Subtotal</span>
+                                                <div class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-emerald-600 dark:text-emerald-400 text-xs font-mono font-bold truncate">
                                                     {formatCurrency(calculateItemSubtotal(item))}
                                                 </div>
                                             </div>
-                                            <button
-                                                type="button"
-                                                onclick={() => removeItem(idx)}
-                                                class="p-1.5 text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 shrink-0 self-end mb-0.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors"
-                                                title="Quitar producto"
-                                            >
-                                                ✕
-                                            </button>
+                                            <div class="flex items-center gap-1 pb-0.5 shrink-0">
+                                                <button
+                                                    type="button"
+                                                    onclick={() => startEditingItem(idx)}
+                                                    class="p-1.5 rounded-lg text-slate-500 hover:text-[#4F46E5] dark:hover:text-[#06B6D4] hover:bg-indigo-50 dark:hover:bg-indigo-950/30 transition-colors"
+                                                    title="Editar atributos de esta línea"
+                                                >
+                                                    ✏️
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onclick={() => removeItem(idx)}
+                                                    class="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors"
+                                                    title="Quitar producto"
+                                                >
+                                                    ✕
+                                                </button>
+                                            </div>
                                         </div>
                                     {:else}
-                                        <!-- Sin acceso financiero -->
-                                        <div class="col-span-12 sm:col-span-6 min-w-0">
-                                            <label for="modal-prod-sel-{idx}" class="text-[10px] text-[#64748B] dark:text-slate-400 uppercase font-bold block mb-1 truncate">Producto</label>
-                                            <select
-                                                id="modal-prod-sel-{idx}"
-                                                bind:value={item.product_id}
-                                                onchange={(e) => onProductChange(item, e.target.value)}
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-slate-900 dark:text-white text-xs truncate focus:outline-none focus:border-[#4F46E5]"
+                                        <div class="col-span-8 sm:col-span-2 flex items-center justify-end gap-1 pb-1">
+                                            <button
+                                                type="button"
+                                                onclick={() => startEditingItem(idx)}
+                                                class="p-1.5 rounded-lg text-slate-500 hover:text-[#4F46E5] dark:hover:text-[#06B6D4] hover:bg-indigo-50 dark:hover:bg-indigo-950/30 transition-colors"
+                                                title="Editar atributos de esta línea"
                                             >
-                                                {#each localProducts as p}
-                                                    <option value={p.id}>{p.name}</option>
-                                                {/each}
-                                            </select>
-                                        </div>
-
-                                        <div class="col-span-6 sm:col-span-4 min-w-0">
-                                            <label for="modal-var-sel-{idx}" class="text-[10px] text-[#64748B] dark:text-slate-400 uppercase font-bold block mb-1 truncate">Variante</label>
-                                            <select
-                                                id="modal-var-sel-{idx}"
-                                                bind:value={item.product_variant_id}
-                                                onchange={(e) => onVariantChange(item, e.target.value)}
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-slate-900 dark:text-white text-xs font-mono truncate focus:outline-none focus:border-[#4F46E5]"
-                                            >
-                                                {#each selectedProd?.variants ?? [] as v}
-                                                    <option value={v.id}>{v.name_label}</option>
-                                                {/each}
-                                            </select>
-                                        </div>
-
-                                        <div class="col-span-4 sm:col-span-1 min-w-0">
-                                            <label for="modal-qty-sel-{idx}" class="text-[10px] text-[#64748B] dark:text-slate-400 uppercase font-bold block mb-1 truncate">Cant.</label>
-                                            <input
-                                                id="modal-qty-sel-{idx}"
-                                                type="number"
-                                                step="1"
-                                                min="1"
-                                                bind:value={item.quantity}
-                                                oninput={(e) => item.quantity = Math.max(1, Math.round(Number(e.target.value)) || 1)}
-                                                required
-                                                class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-slate-900 dark:text-white text-xs font-mono font-bold text-center focus:outline-none focus:border-[#4F46E5]"
-                                            />
-                                        </div>
-
-                                        <div class="col-span-2 sm:col-span-1 min-w-0 flex items-center justify-end pb-1">
+                                                ✏️
+                                            </button>
                                             <button
                                                 type="button"
                                                 onclick={() => removeItem(idx)}
-                                                class="p-2 text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 shrink-0 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors"
+                                                class="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/20 transition-colors"
                                                 title="Quitar producto"
                                             >
                                                 ✕

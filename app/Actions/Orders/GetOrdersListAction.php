@@ -70,7 +70,15 @@ class GetOrdersListAction
             });
 
         $orders = (clone $query)
-            ->with(['customer', 'orderStatus', 'productionTasks.productVariant.product', 'productionTasks.currentStage', 'payments.creator', 'paymentSchedules'])
+            ->with([
+                'customer',
+                'orderStatus',
+                'productionTasks.product',
+                'productionTasks.productVariant.product',
+                'productionTasks.currentStage',
+                'payments.creator',
+                'paymentSchedules',
+            ])
             ->withCount([
                 'tasks',
                 'tasks as completed_tasks_count' => fn ($q) => $q->whereHas('currentStage', fn ($s) => $s->where('stage_category', 'done')),
@@ -97,7 +105,7 @@ class GetOrdersListAction
             ->where('derived_status', '!=', 'delivered')
             ->with([
                 'customer:id,name,document_number,tax_id,phone,email,address,neighborhood,city,department,notes',
-                'productionTasks:id,order_id,quantity,item_name_snapshot,current_stage_id',
+                'productionTasks:id,order_id,product_id,quantity,item_name_snapshot,variant_summary,current_stage_id',
                 'productionTasks.currentStage:id,name,color,stage_category',
             ])
             ->select('id', 'order_number', 'customer_id', 'committed_delivery_at', 'predicted_delivery_at', 'derived_status', 'shipping_type', 'notes')

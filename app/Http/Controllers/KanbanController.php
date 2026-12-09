@@ -50,6 +50,9 @@ class KanbanController extends Controller
                 'orderStatus',
                 'payments.creator',
                 'paymentSchedules' => fn ($q) => $q->orderBy('scheduled_date')->orderBy('id'),
+                'productionTasks.product.productType',
+                'productionTasks.product.materials.rawMaterial',
+                'productionTasks.product.materialRequirements.rawMaterial',
                 'productionTasks.productVariant.product.productType',
                 'productionTasks.productVariant.product.materials.rawMaterial',
                 'productionTasks.productVariant.attributeOptions.attribute',
@@ -68,7 +71,7 @@ class KanbanController extends Controller
             ->with([
                 'customer:id,name',
                 'orderStatus',
-                'productionTasks:id,order_id,quantity,item_name_snapshot,current_stage_id',
+                'productionTasks:id,order_id,product_id,quantity,item_name_snapshot,variant_summary,current_stage_id',
                 'productionTasks.currentStage:id,name,color,stage_category',
             ])
             ->select('id', 'order_number', 'customer_id', 'order_status_id', 'committed_delivery_at', 'predicted_delivery_at', 'derived_status', 'shipping_type')
@@ -92,7 +95,17 @@ class KanbanController extends Controller
             'allScheduledOrders' => $allScheduledOrders,
             'ordersCountByDate' => $ordersCountByDate,
             'customers' => Customer::orderBy('name')->get(['id', 'name', 'phone', 'email', 'document_number', 'tax_id', 'department', 'city', 'neighborhood', 'address']),
-            'products' => Product::where('is_active', true)->with(['variants.attributeOptions.attribute', 'workflow', 'materialRequirements.rawMaterial', 'productType'])->orderBy('name')->get(),
+            'products' => Product::where('is_active', true)
+                ->with([
+                    'attributeConfigs.attribute',
+                    'optionConfigs.option',
+                    'variants.attributeOptions.attribute',
+                    'workflow',
+                    'materialRequirements.rawMaterial',
+                    'productType',
+                ])
+                ->orderBy('name')
+                ->get(),
             'productTypes' => ProductType::orderBy('name')->get(['id', 'name']),
             'rawMaterials' => RawMaterial::orderBy('name')->get(['id', 'name', 'unit_of_measure', 'current_stock', 'reserved_stock']),
             'orthogonalAttributes' => OrthogonalAttribute::with('options')->orderBy('name')->get(),
@@ -114,10 +127,12 @@ class KanbanController extends Controller
         }
 
         $tasks = ProductionTask::whereHas('order')
-            ->with(['productVariant.product', 'workflow.stages'])
+            ->with(['product', 'productVariant.product', 'workflow.stages'])
             ->get();
         foreach ($tasks as $task) {
-            $wf = $task->workflow ?? $workflows->firstWhere('id', $task->productVariant?->product?->workflow_id) ?? $defaultWorkflow;
+            $wf = $task->workflow
+                ?? $workflows->firstWhere('id', $task->product?->workflow_id ?? $task->productVariant?->product?->workflow_id)
+                ?? $defaultWorkflow;
             $stageIds = $wf->stages->pluck('id')->all();
             if (!$task->workflow_id || !in_array($task->current_stage_id, $stageIds, true)) {
                 $firstStageId = $wf->stages->first()?->id;
@@ -261,6 +276,9 @@ class KanbanController extends Controller
                     'customer',
                     'payments.creator',
                     'paymentSchedules' => fn ($q) => $q->orderBy('scheduled_date')->orderBy('id'),
+                    'productionTasks.product.productType',
+                    'productionTasks.product.materials.rawMaterial',
+                    'productionTasks.product.materialRequirements.rawMaterial',
                     'productionTasks.productVariant.product.productType',
                     'productionTasks.productVariant.product.materials.rawMaterial',
                     'productionTasks.productVariant.attributeOptions.attribute',
