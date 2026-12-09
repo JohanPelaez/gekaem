@@ -26,7 +26,7 @@ class ChargeDueSubscriptionsCommand extends Command
      *
      * @var string
      */
-    protected $description = 'Cobra automáticamente las suscripciones vencidas vía Wompi y expira talleres sin tarjeta registrada.';
+    protected $description = 'Cobra automáticamente las suscripciones vencidas y reintentos past_due vía Wompi, y expira talleres sin tarjeta registrada.';
 
     /**
      * Execute the console command.
@@ -36,6 +36,7 @@ class ChargeDueSubscriptionsCommand extends Command
         ApplyBillingTransactionAction $applyTransactionAction
     ): int {
         $now = now();
+        $retryCutoff = $now->copy()->subHours(48);
 
         // 1. Marcar como expirados los talleres vencidos SIN wompi_payment_source_id
         $expiredCount = Tenant::query()
@@ -58,11 +59,11 @@ class ChargeDueSubscriptionsCommand extends Command
 
         $this->info("Talleres vencidos sin método de pago marcados como expired: {$expiredCount}");
 
-        // 2. Cobrar talleres vencidos CON wompi_payment_source_id
+        // 2. Cobrar talleres elegibles CON wompi_payment_source_id (trialing vencidos, active vencidos y past_due con < 3 reintentos)
         $dueTenants = Tenant::query()
             ->whereNotNull('wompi_payment_source_id')
             ->where('wompi_payment_source_id', '!=', '')
-            ->where(function ($q) use ($now): void {
+            ->where(function ($q) use ($now, $retryCutoff): void {
                 $q->where(function ($sub) use ($now): void {
                     $sub->where('subscription_status', 'trialing')
                         ->whereNotNull('trial_ends_at')
@@ -71,6 +72,13 @@ class ChargeDueSubscriptionsCommand extends Command
                     $sub->where('subscription_status', 'active')
                         ->whereNotNull('current_period_ends_at')
                         ->where('current_period_ends_at', '<=', $now);
+                })->orWhere(function ($sub) use ($retryCutoff): void {
+                    $sub->where('subscription_status', 'past_due')
+                        ->where('payment_retry_count', '<', 3)
+                        ->where(function ($attemptQuery) use ($retryCutoff): void {
+                            $attemptQuery->whereNull('last_payment_attempt_at')
+                                ->orWhere('last_payment_attempt_at', '<=', $retryCutoff);
+                        });
                 });
             })
             ->get();
@@ -82,6 +90,7 @@ class ChargeDueSubscriptionsCommand extends Command
         foreach ($dueTenants as $tenant) {
             $hasRecentTransaction = BillingTransaction::withoutGlobalScope('tenant')
                 ->where('tenant_id', $tenant->id)
+                ->whereIn('purpose', ['subscription', 'renewal'])
                 ->whereIn('status', ['PENDING', 'APPROVED'])
                 ->where('created_at', '>=', now()->subHours(24))
                 ->exists();
@@ -90,6 +99,8 @@ class ChargeDueSubscriptionsCommand extends Command
                 $skippedCount++;
                 continue;
             }
+
+            $tenant->update(['last_payment_attempt_at' => now()]);
 
             $amountCop = $tenant->calculateSubscriptionTotal();
             $planType = $tenant->normalizedPlanType();
@@ -122,7 +133,7 @@ class ChargeDueSubscriptionsCommand extends Command
                 $applyTransactionAction->execute($tx, $wompiData);
                 $chargedCount++;
             } catch (\Throwable $e) {
-                $tx->update([
+                $applyTransactionAction->execute($tx, [
                     'status' => 'ERROR',
                     'status_message' => Str::limit($e->getMessage(), 240),
                 ]);

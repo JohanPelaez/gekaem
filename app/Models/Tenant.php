@@ -49,6 +49,9 @@ class Tenant extends Model
         'card_exp_month',
         'card_exp_year',
         'payment_gateway',
+        'payment_retry_count',
+        'last_payment_attempt_at',
+        'past_due_since',
     ];
 
     /**
@@ -69,6 +72,9 @@ class Tenant extends Model
             'extra_worker_seats' => 'integer',
             'extra_workflows' => 'integer',
             'current_period_ends_at' => 'datetime',
+            'payment_retry_count' => 'integer',
+            'last_payment_attempt_at' => 'datetime',
+            'past_due_since' => 'datetime',
         ];
     }
 

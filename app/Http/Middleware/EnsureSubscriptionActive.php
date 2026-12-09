@@ -31,14 +31,16 @@ class EnsureSubscriptionActive
             return $next($request);
         }
 
-        // Rutas excluidas de bloqueo (Facturación, Wompi, actualización de tarjeta y cierre de sesión)
+        // Rutas excluidas de bloqueo (Facturación, Wompi, cierre de sesión y verificación de sesión)
         if (
             $request->routeIs('settings.billing*') ||
             $request->routeIs('billing.*') ||
             $request->routeIs('logout') ||
+            $request->routeIs('session.verify') ||
             $request->is('settings/billing*') ||
             $request->is('billing/*') ||
-            $request->is('logout')
+            $request->is('logout') ||
+            $request->is('session/verify')
         ) {
             return $next($request);
         }
@@ -50,15 +52,34 @@ class EnsureSubscriptionActive
             return $next($request);
         }
 
-        // Si now() > tenant->trial_ends_at y no tiene payment_method_token ni suscripción active
-        if ($tenant->isTrialExpired() && !$tenant->hasValidPaymentMethod() && $tenant->subscription_status !== 'active') {
-            return redirect()->route('settings.billing')->with(
-                'error',
-                'Tu periodo de prueba de 15 días ha finalizado. Para continuar gestionando tu taller y acceder a tus pedidos, por favor agrega un método de pago válido.'
-            );
+        $status = (string) ($tenant->subscription_status ?? 'trialing');
+
+        $isBlockedByStatus = in_array($status, ['past_due', 'expired', 'canceled', 'unpaid'], true);
+
+        $isBlockedTrial = $status === 'trialing'
+            && $tenant->trial_ends_at !== null
+            && $tenant->trial_ends_at->copy()->addHours(2)->isPast();
+
+        $isBlockedActivePeriod = $status === 'active'
+            && $tenant->current_period_ends_at !== null
+            && $tenant->current_period_ends_at->copy()->addHours(2)->isPast();
+
+        if ($isBlockedByStatus || $isBlockedTrial || $isBlockedActivePeriod) {
+            if (($request->expectsJson() || $request->ajax()) && !$request->header('X-Inertia')) {
+                return response()->json([
+                    'subscription_blocked' => true,
+                    'subscription_status' => $status,
+                    'redirect' => '/settings/billing',
+                ], 402);
+            }
+
+            $message = $status === 'past_due'
+                ? 'Tu último cobro automático fue rechazado por tu entidad bancaria. Reintenta el cobro o actualiza tu tarjeta para reactivar tu taller.'
+                : 'Tu periodo de prueba o suscripción ha finalizado. Para continuar gestionando tu taller y acceder a tus pedidos, por favor regulariza tu método de pago.';
+
+            return redirect()->route('settings.billing')->with('error', $message);
         }
 
         return $next($request);
     }
 }
-

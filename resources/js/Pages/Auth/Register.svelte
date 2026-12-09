@@ -1,6 +1,7 @@
 <script>
     import { router, Link } from '@inertiajs/svelte';
     import BrandLogo from '../../Components/BrandLogo.svelte';
+    import { fetchWompiAcceptance, tokenizeCardWithWompi } from '../../Utils/wompiClient.js';
 
     let {
         initialPlan = 'basic',
@@ -10,8 +11,25 @@
     } = $props();
 
     let processing = $state(false);
-    let showCardAccordion = $state(false);
+    let submitStageText = $state('');
+    let registerCardNow = $state(false);
+    let cardError = $state('');
 
+    // Tokens y enlaces legales de Wompi (cargados desde GET /wompi/acceptance)
+    let loadingAcceptance = $state(false);
+    let acceptanceError = $state('');
+    let wompiAcceptance = $state({
+        public_key: '',
+        base_url: '',
+        acceptance_token: '',
+        acceptance_permalink: '',
+        personal_auth_token: '',
+        personal_auth_permalink: '',
+    });
+    let acceptedTerms = $state(false);
+    let acceptedPersonalData = $state(false);
+
+    // Datos de cuenta y taller (sin campos crudos de tarjeta)
     let form = $state({
         owner_name: '',
         workshop_name: '',
@@ -20,12 +38,15 @@
         password_confirmation: '',
         plan_type: 'basic',
         billing_cycle: 'monthly',
-        with_card: false,
+    });
+
+    // Datos locales de tarjeta (NUNCA se envían al backend de Laravel — PCI-DSS)
+    let cardInputs = $state({
         card_number: '',
         cardholder_name: '',
         expiration_month: '',
         expiration_year: '',
-        cvv: '',
+        cvc: '',
     });
 
     const FALLBACK_PLANS = {
@@ -69,27 +90,48 @@
         }
     });
 
-    // Detectar si hay errores en datos de la tarjeta para mantener abierto el acordeón
+    // Detectar si el backend devolvió error en card_token para mantener abierta la sección de tarjeta
     $effect(() => {
-        if (errors.card_number || errors.expiration_month || errors.expiration_year || errors.cvv) {
-            showCardAccordion = true;
-            form.with_card = true;
+        if (errors.card_token || errors.acceptance_token || errors.accept_personal_auth) {
+            registerCardNow = true;
+            if (errors.card_token) {
+                cardError = errors.card_token;
+            }
         }
     });
 
+    async function loadWompiAcceptance() {
+        loadingAcceptance = true;
+        acceptanceError = '';
+        try {
+            wompiAcceptance = await fetchWompiAcceptance('/wompi/acceptance');
+        } catch (err) {
+            acceptanceError = err?.message || 'No fue posible cargar los términos legales de Wompi. Intenta nuevamente.';
+        } finally {
+            loadingAcceptance = false;
+        }
+    }
+
+    function handleToggleRegisterCard(checked) {
+        registerCardNow = checked;
+        cardError = '';
+        if (checked && !wompiAcceptance.public_key && !loadingAcceptance) {
+            loadWompiAcceptance();
+        }
+    }
+
     let detectedBrand = $derived.by(() => {
-        const num = form.card_number.replace(/\D/g, '');
+        const num = cardInputs.card_number.replace(/\D/g, '');
         if (/^4/.test(num)) return 'Visa';
         if (/^(5[1-5]|2[2-7])/.test(num)) return 'Mastercard';
         if (/^3[47]/.test(num)) return 'Amex';
-        if (/^3(?:0[0-5]|[68])/.test(num)) return 'Diners';
         return null;
     });
 
     function formatCardNumber(e) {
         let value = e.target.value.replace(/\D/g, '').substring(0, 19);
         let formatted = value.match(/.{1,4}/g)?.join(' ') ?? value;
-        form.card_number = formatted;
+        cardInputs.card_number = formatted;
     }
 
     // Detectar props initialPlan / initialCycle o parámetros ?plan y ?cycle en la URL
@@ -125,16 +167,74 @@
         form.billing_cycle = cycle === 'annual' ? 'annual' : 'monthly';
     }
 
-    function submit(e) {
+    async function submit(e) {
         e.preventDefault();
+        if (processing) return;
+
+        cardError = '';
+        let payload = {
+            owner_name: form.owner_name,
+            workshop_name: form.workshop_name,
+            email: form.email,
+            password: form.password,
+            password_confirmation: form.password_confirmation,
+            plan_type: form.plan_type,
+            billing_cycle: form.billing_cycle,
+        };
+
+        if (registerCardNow) {
+            if (loadingAcceptance || !wompiAcceptance.public_key || !wompiAcceptance.acceptance_token) {
+                cardError = 'Espera a que carguen los términos legales de Wompi o pulsa Reintentar.';
+                return;
+            }
+            if (!acceptedTerms || !acceptedPersonalData) {
+                cardError = 'Debes aceptar los Términos y Condiciones y la Autorización de Datos Personales de Wompi.';
+                return;
+            }
+
+            processing = true;
+            submitStageText = 'Tokenizando tarjeta de forma segura con Wompi...';
+
+            try {
+                const tokenized = await tokenizeCardWithWompi({
+                    baseUrl: wompiAcceptance.base_url,
+                    publicKey: wompiAcceptance.public_key,
+                    number: cardInputs.card_number,
+                    cvc: cardInputs.cvc,
+                    expMonth: cardInputs.expiration_month,
+                    expYear: cardInputs.expiration_year,
+                    cardHolder: cardInputs.cardholder_name,
+                });
+
+                payload = {
+                    ...payload,
+                    card_token: tokenized.card_token,
+                    acceptance_token: wompiAcceptance.acceptance_token,
+                    accept_personal_auth: wompiAcceptance.personal_auth_token,
+                    card_brand: tokenized.card_brand,
+                    card_last_four: tokenized.card_last_four,
+                    card_exp_month: tokenized.card_exp_month,
+                    card_exp_year: tokenized.card_exp_year,
+                };
+            } catch (err) {
+                cardError = err?.message || 'No fue posible tokenizar tu tarjeta en Wompi. Verifica los datos e intenta nuevamente.';
+                processing = false;
+                submitStageText = '';
+                return;
+            }
+        }
+
         processing = true;
-        router.post('/register', form, {
+        submitStageText = 'Activando tu taller y prueba gratis...';
+
+        router.post('/register', payload, {
             preserveScroll: true,
             onStart: () => {
                 processing = true;
             },
             onFinish: () => {
                 processing = false;
+                submitStageText = '';
             },
         });
     }
@@ -480,40 +580,36 @@
                         </div>
                     </div>
 
-                    <!-- 6. Acordeón Opcional: Agregar Método de Pago Wompi -->
+                    <!-- 6. Opción Opcional: Registrar Tarjeta con Wompi (Tokenización PCI-DSS en Navegador) -->
                     <div class="pt-2">
-                        <div class="rounded-2xl border {showCardAccordion ? 'border-[#4F46E5]/60 bg-[#121927]' : 'border-slate-800 bg-[#0B0F17]'} transition-all duration-200 overflow-hidden">
-                            <button
-                                type="button"
-                                onclick={() => {
-                                    showCardAccordion = !showCardAccordion;
-                                    form.with_card = showCardAccordion;
-                                }}
-                                class="w-full flex items-center justify-between p-4 text-left transition-colors hover:bg-white/[0.02]"
+                        <div class="rounded-2xl border {registerCardNow ? 'border-[#4F46E5]/60 bg-[#121927]' : 'border-slate-800 bg-[#0B0F17]'} transition-all duration-200 overflow-hidden">
+                            <label
+                                for="register_card_now"
+                                class="w-full flex items-start gap-3 p-4 text-left transition-colors hover:bg-white/[0.02] cursor-pointer"
                             >
-                                <div class="flex items-center gap-3">
-                                    <div class="w-9 h-9 rounded-xl {showCardAccordion ? 'bg-[#4F46E5] text-white' : 'bg-slate-800 text-slate-300'} flex items-center justify-center text-base shrink-0 shadow-sm transition-colors">
-                                        💳
+                                <input
+                                    id="register_card_now"
+                                    type="checkbox"
+                                    checked={registerCardNow}
+                                    onchange={(e) => handleToggleRegisterCard(e.currentTarget.checked)}
+                                    disabled={processing}
+                                    class="mt-1 rounded border-slate-600 bg-[#0B0F17] text-[#4F46E5] focus:ring-[#4F46E5]"
+                                />
+                                <div class="flex-1">
+                                    <div class="text-xs sm:text-sm font-bold text-white flex items-center gap-2 flex-wrap">
+                                        <span>Registrar tarjeta ahora para renovación automática al finalizar los 15 días gratis (opcional)</span>
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
+                                            Opcional
+                                        </span>
                                     </div>
-                                    <div>
-                                        <div class="text-xs sm:text-sm font-bold text-white flex items-center gap-2">
-                                            <span>Agregar método de pago ahora</span>
-                                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                                                Opcional
-                                            </span>
-                                        </div>
-                                        <p class="text-[11px] text-slate-400 mt-0.5">
-                                            Configura tu tarjeta de forma segura con Wompi (PCI-DSS) y asegura continuidad para tu taller.
-                                        </p>
-                                    </div>
+                                    <p class="text-[11px] text-slate-400 mt-1">
+                                        También puedes dejarlo sin marcar y registrar tu tarjeta o pagar con PSE después desde Facturación.
+                                    </p>
                                 </div>
-                                <span class="text-xs text-slate-400 font-bold transition-transform duration-200 {showCardAccordion ? 'rotate-180 text-white' : ''}">
-                                    ▼
-                                </span>
-                            </button>
+                            </label>
 
-                            {#if showCardAccordion}
-                                <div class="px-4 pb-5 pt-1 space-y-4 border-t border-slate-800/80">
+                            {#if registerCardNow}
+                                <div class="px-4 pb-5 pt-2 space-y-4 border-t border-slate-800/80">
                                     <!-- Aviso de Cobro $0 Hoy -->
                                     <div class="p-3.5 rounded-xl bg-gradient-to-r from-[#4F46E5]/15 to-[#06B6D4]/10 border border-[#4F46E5]/30 flex items-start gap-3">
                                         <span class="text-base shrink-0">🛡️</span>
@@ -522,19 +618,26 @@
                                                 No se te hará ningún cobro hoy. Tus primeros 15 días son 100% gratis.
                                             </p>
                                             <p class="text-slate-400 text-[11px]">
-                                                El cobro automático del plan comenzará únicamente al finalizar tu prueba. Pagos seguros con Wompi (PCI-DSS).
+                                                Tokenización directa PCI-DSS con Wompi: los datos de tu tarjeta nunca pasan por nuestros servidores.
                                             </p>
                                         </div>
                                     </div>
 
+                                    <!-- Error de tokenización o registro de tarjeta -->
+                                    {#if cardError || errors.card_token}
+                                        <div class="p-3 rounded-xl bg-rose-500/10 border border-rose-500/40 text-rose-300 text-xs font-semibold flex items-start gap-2">
+                                            <span class="shrink-0">⚠️</span>
+                                            <span>{cardError || errors.card_token}</span>
+                                        </div>
+                                    {/if}
+
                                     <!-- Marcas Aceptadas para pagos recurrentes -->
                                     <div class="flex items-center justify-between text-[11px] text-slate-400 px-1">
-                                        <span>Tarjetas autorizadas para suscripción:</span>
+                                        <span>Franquicias habilitadas en Wompi:</span>
                                         <div class="flex items-center gap-1.5 font-bold">
                                             <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">Visa</span>
                                             <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">Mastercard</span>
                                             <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">Amex</span>
-                                            <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200">Diners</span>
                                         </div>
                                     </div>
 
@@ -542,7 +645,7 @@
                                     <div>
                                         <div class="flex items-center justify-between mb-1.5">
                                             <label for="card_number" class="text-xs font-bold text-slate-200">
-                                                Número de Tarjeta (Crédito o Débito)
+                                                Número de Tarjeta (Crédito o Débito) <span class="text-rose-500">*</span>
                                             </label>
                                             {#if detectedBrand}
                                                 <span class="text-[11px] font-extrabold text-[#06B6D4] flex items-center gap-1">
@@ -554,99 +657,152 @@
                                             id="card_number"
                                             type="text"
                                             inputmode="numeric"
+                                            autocomplete="cc-number"
                                             maxlength="23"
-                                            value={form.card_number}
+                                            value={cardInputs.card_number}
                                             oninput={formatCardNumber}
+                                            disabled={processing}
+                                            required={registerCardNow}
                                             placeholder="4000 1234 5678 9010"
                                             class="w-full bg-[#0B0F17] border border-slate-700 rounded-xl px-4 py-3 text-sm text-white font-mono placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
                                         />
-                                        {#if errors.card_number}
-                                            <p class="text-[11px] text-rose-400 font-semibold mt-1.5 flex items-center gap-1">
-                                                <span>⚠️</span> {errors.card_number}
-                                            </p>
-                                        {/if}
                                     </div>
 
                                     <!-- Nombre del Titular -->
                                     <div>
                                         <label for="cardholder_name" class="block text-xs font-bold text-slate-200 mb-1.5">
-                                            Nombre del Titular (Como aparece en la tarjeta)
+                                            Nombre del Titular (Como aparece en la tarjeta) <span class="text-rose-500">*</span>
                                         </label>
                                         <input
                                             id="cardholder_name"
                                             type="text"
-                                            bind:value={form.cardholder_name}
+                                            autocomplete="cc-name"
+                                            bind:value={cardInputs.cardholder_name}
+                                            disabled={processing}
+                                            required={registerCardNow}
                                             placeholder="ej. CARLOS MENDOZA"
                                             class="w-full bg-[#0B0F17] border border-slate-700 rounded-xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
                                         />
-                                        {#if errors.cardholder_name}
-                                            <p class="text-[11px] text-rose-400 font-semibold mt-1.5 flex items-center gap-1">
-                                                <span>⚠️</span> {errors.cardholder_name}
-                                            </p>
-                                        {/if}
                                     </div>
 
-                                    <!-- Expiración y CVV -->
+                                    <!-- Expiración y CVC -->
                                     <div class="grid grid-cols-3 gap-3">
                                         <div>
                                             <label for="exp_month" class="block text-xs font-bold text-slate-200 mb-1.5">
-                                                Mes (MM)
+                                                Mes (MM) <span class="text-rose-500">*</span>
                                             </label>
                                             <input
                                                 id="exp_month"
                                                 type="text"
                                                 inputmode="numeric"
+                                                autocomplete="cc-exp-month"
                                                 maxlength="2"
-                                                bind:value={form.expiration_month}
+                                                bind:value={cardInputs.expiration_month}
+                                                disabled={processing}
+                                                required={registerCardNow}
                                                 placeholder="12"
                                                 class="w-full bg-[#0B0F17] border border-slate-700 rounded-xl px-3 py-3 text-sm text-center text-white font-mono placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
                                             />
-                                            {#if errors.expiration_month}
-                                                <p class="text-[10px] text-rose-400 font-semibold mt-1">
-                                                    {errors.expiration_month}
-                                                </p>
-                                            {/if}
                                         </div>
 
                                         <div>
                                             <label for="exp_year" class="block text-xs font-bold text-slate-200 mb-1.5">
-                                                Año (AA / AAAA)
+                                                Año (AA o AAAA) <span class="text-rose-500">*</span>
                                             </label>
                                             <input
                                                 id="exp_year"
                                                 type="text"
                                                 inputmode="numeric"
+                                                autocomplete="cc-exp-year"
                                                 maxlength="4"
-                                                bind:value={form.expiration_year}
+                                                bind:value={cardInputs.expiration_year}
+                                                disabled={processing}
+                                                required={registerCardNow}
                                                 placeholder="2028"
                                                 class="w-full bg-[#0B0F17] border border-slate-700 rounded-xl px-3 py-3 text-sm text-center text-white font-mono placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
                                             />
-                                            {#if errors.expiration_year}
-                                                <p class="text-[10px] text-rose-400 font-semibold mt-1">
-                                                    {errors.expiration_year}
-                                                </p>
-                                            {/if}
                                         </div>
 
                                         <div>
-                                            <label for="cvv" class="block text-xs font-bold text-slate-200 mb-1.5">
-                                                CVV
+                                            <label for="cvc" class="block text-xs font-bold text-slate-200 mb-1.5">
+                                                CVC <span class="text-rose-500">*</span>
                                             </label>
                                             <input
-                                                id="cvv"
+                                                id="cvc"
                                                 type="password"
                                                 inputmode="numeric"
+                                                autocomplete="cc-csc"
                                                 maxlength="4"
-                                                bind:value={form.cvv}
+                                                bind:value={cardInputs.cvc}
+                                                disabled={processing}
+                                                required={registerCardNow}
                                                 placeholder="•••"
                                                 class="w-full bg-[#0B0F17] border border-slate-700 rounded-xl px-3 py-3 text-sm text-center text-white font-mono placeholder-slate-500 focus:outline-none focus:border-[#4F46E5] focus:ring-2 focus:ring-[#4F46E5]/25 transition-all"
                                             />
-                                            {#if errors.cvv}
-                                                <p class="text-[10px] text-rose-400 font-semibold mt-1">
-                                                    {errors.cvv}
-                                                </p>
-                                            {/if}
                                         </div>
+                                    </div>
+
+                                    <!-- 2 Checkboxes Legales Obligatorios de Wompi -->
+                                    <div class="p-3.5 rounded-xl bg-[#0B0F17] border border-slate-800 space-y-2.5">
+                                        {#if loadingAcceptance}
+                                            <div class="flex items-center gap-2 text-xs text-slate-400">
+                                                <span class="animate-spin">⏳</span>
+                                                <span>Cargando términos legales de Wompi...</span>
+                                            </div>
+                                        {:else if acceptanceError}
+                                            <div class="flex items-center justify-between gap-2 text-xs text-rose-400">
+                                                <span>⚠️ {acceptanceError}</span>
+                                                <button
+                                                    type="button"
+                                                    onclick={loadWompiAcceptance}
+                                                    class="px-2.5 py-1 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 font-bold cursor-pointer shrink-0"
+                                                >
+                                                    Reintentar
+                                                </button>
+                                            </div>
+                                        {:else}
+                                            <label for="reg_wompi_terms" class="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
+                                                <input
+                                                    id="reg_wompi_terms"
+                                                    type="checkbox"
+                                                    bind:checked={acceptedTerms}
+                                                    disabled={processing}
+                                                    class="mt-0.5 rounded border-slate-600 bg-[#0B0F17] text-[#4F46E5] focus:ring-[#4F46E5]"
+                                                />
+                                                <span class="leading-relaxed">
+                                                    Acepto haber leído los
+                                                    <a
+                                                        href={wompiAcceptance.acceptance_permalink}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        class="text-[#818CF8] underline font-semibold hover:text-white"
+                                                    >
+                                                        Términos y Condiciones de Uso de Wompi
+                                                    </a>.
+                                                </span>
+                                            </label>
+
+                                            <label for="reg_wompi_personal" class="flex items-start gap-2.5 text-xs text-slate-300 cursor-pointer">
+                                                <input
+                                                    id="reg_wompi_personal"
+                                                    type="checkbox"
+                                                    bind:checked={acceptedPersonalData}
+                                                    disabled={processing}
+                                                    class="mt-0.5 rounded border-slate-600 bg-[#0B0F17] text-[#4F46E5] focus:ring-[#4F46E5]"
+                                                />
+                                                <span class="leading-relaxed">
+                                                    Acepto la
+                                                    <a
+                                                        href={wompiAcceptance.personal_auth_permalink}
+                                                        target="_blank"
+                                                        rel="noopener noreferrer"
+                                                        class="text-[#818CF8] underline font-semibold hover:text-white"
+                                                    >
+                                                        Autorización para el Tratamiento de Datos Personales
+                                                    </a>.
+                                                </span>
+                                            </label>
+                                        {/if}
                                     </div>
                                 </div>
                             {/if}
@@ -657,12 +813,12 @@
                     <div class="pt-3">
                         <button
                             type="submit"
-                            disabled={processing}
+                            disabled={processing || (registerCardNow && (loadingAcceptance || !acceptedTerms || !acceptedPersonalData || !wompiAcceptance.public_key))}
                             class="w-full py-4 px-6 rounded-2xl font-bold text-sm text-white bg-gradient-to-r from-[#4F46E5] via-[#4338CA] to-[#06B6D4] hover:from-[#4338CA] hover:to-[#0891B2] shadow-xl shadow-[#4F46E5]/25 hover:shadow-[#4F46E5]/40 transition-all duration-200 hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-50 disabled:pointer-events-none flex items-center justify-center gap-2 cursor-pointer"
                         >
                             {#if processing}
                                 <span class="animate-spin text-base">⏳</span>
-                                <span>Activando tu taller y prueba gratis...</span>
+                                <span>{submitStageText || 'Activando tu taller y prueba gratis...'}</span>
                             {:else}
                                 <span>Crear mi Taller y Activar Prueba de 15 Días</span>
                                 <span class="text-base font-mono">→</span>

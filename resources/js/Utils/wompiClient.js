@@ -68,8 +68,8 @@ function extractWompiErrorMessage(data) {
 /**
  * Obtiene los tokens de aceptación legal, enlaces PDF, llave pública y URL base de Wompi desde el backend.
  */
-export async function fetchWompiAcceptance() {
-    const res = await csrfFetch('/billing/wompi/acceptance', {
+export async function fetchWompiAcceptance(endpoint = '/billing/wompi/acceptance') {
+    const res = await csrfFetch(endpoint, {
         method: 'GET',
     });
 

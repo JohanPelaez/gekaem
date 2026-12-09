@@ -58,6 +58,11 @@ Route::get('/', fn () => Inertia::render('Welcome', [
     'plansCatalog' => config('plans'),
 ]))->name('home');
 
+// Términos de aceptación legales de Wompi (público para /register)
+Route::get('/wompi/acceptance', [BillingController::class, 'publicWompiAcceptance'])
+    ->middleware('throttle:30,1')
+    ->name('wompi.acceptance.public');
+
 // Webhook Público de Wompi (sin auth y sin CSRF)
 Route::post('/webhooks/wompi', [BillingController::class, 'webhook'])
     ->name('webhooks.wompi')

@@ -40,6 +40,69 @@
     let acceptedTerms = $state(false);
     let acceptedPersonalData = $state(false);
 
+    // Reintento manual de cobro cuando subscription_status === 'past_due' (o expired con tarjeta)
+    let retryingCharge = $state(false);
+    let retryChargeStage = $state('');
+    let retryChargeError = $state('');
+
+    async function handleRetryChargeNow() {
+        if (retryingCharge) return;
+        retryingCharge = true;
+        retryChargeError = '';
+        retryChargeStage = 'Procesando cobro con Wompi...';
+
+        try {
+            const res = await csrfFetch('/billing/charge-now', {
+                method: 'POST',
+                body: JSON.stringify({
+                    plan_type: tenant?.plan_type === 'pro' ? 'pro' : 'basic',
+                    billing_cycle: tenant?.billing_cycle === 'annual' ? 'annual' : 'monthly',
+                }),
+            });
+
+            const data = await res.json().catch(() => ({}));
+
+            if (!res.ok || data?.success === false) {
+                retryChargeError = data?.message || 'No fue posible procesar el cobro. Intenta cambiar de tarjeta.';
+                return;
+            }
+
+            if (data.status === 'PENDING' && data.transaction_id) {
+                retryChargeStage = 'Confirmando cobro con Wompi...';
+                const pollResult = await pollBillingTransaction(data.transaction_id);
+
+                if (pollResult.status === 'APPROVED') {
+                    cardSuccessToast = pollResult.message || '¡Cobro aprobado! Tu taller ha sido reactivado.';
+                    router.visit('/dashboard');
+                    return;
+                }
+
+                if (pollResult.status === 'DECLINED' || pollResult.status === 'ERROR' || pollResult.status === 'VOIDED') {
+                    retryChargeError = pollResult.status_message || pollResult.message || 'El pago fue rechazado por tu entidad bancaria. Intenta con otra tarjeta.';
+                    router.reload({ preserveScroll: true });
+                    return;
+                }
+
+                cardSuccessToast = pollResult.message || 'Tu pago sigue en verificación con Wompi.';
+                router.reload({ preserveScroll: true });
+                return;
+            }
+
+            if (data.status === 'APPROVED') {
+                cardSuccessToast = data.message || '¡Cobro aprobado! Tu taller ha sido reactivado.';
+                router.visit('/dashboard');
+                return;
+            }
+
+            retryChargeError = data.message || 'El cobro no fue aprobado por Wompi.';
+        } catch (err) {
+            retryChargeError = err?.message || 'Error de conexión al reintentar el cobro con Wompi.';
+        } finally {
+            retryingCharge = false;
+            retryChargeStage = '';
+        }
+    }
+
     // Determinar si el taller está bloqueado / vencido y requiere cobro inmediato
     let isWorkshopDisabled = $derived(
         ['past_due', 'expired', 'canceled', 'unpaid'].includes(tenant?.subscription_status) ||
@@ -617,31 +680,107 @@
         {/if}
 
         <!-- ========================================================================= -->
-        <!-- ALERTA CRÍTICA: PERIODO DE PRUEBA EXPIRADO                               -->
+        <!-- ALERTA CRÍTICA: COBRO RECHAZADO (PAST_DUE) O SUSCRIPCIÓN/PRUEBA EXPIRADA  -->
         <!-- ========================================================================= -->
-        {#if isTrialExpired && !tenant.has_payment_method}
-            <div class="p-5 rounded-2xl bg-gradient-to-r from-rose-950/80 via-rose-900/60 to-red-950/80 border-2 border-rose-500/80 shadow-xl shadow-rose-950/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-                <div class="flex items-start gap-3.5">
-                    <div class="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 flex items-center justify-center text-xl shrink-0">
-                        ⚠️
+        {#if tenant.subscription_status === 'past_due'}
+            <div class="p-5 rounded-2xl bg-gradient-to-r from-rose-950/90 via-rose-900/75 to-red-950/90 border-2 border-rose-500/80 shadow-xl shadow-rose-950/50 space-y-3">
+                <div class="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+                    <div class="flex items-start gap-3.5">
+                        <div class="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 flex items-center justify-center text-xl shrink-0">
+                            ⚠️
+                        </div>
+                        <div>
+                            <h2 class="text-base font-extrabold text-white">
+                                Cobro automático rechazado · Taller temporalmente suspendido
+                            </h2>
+                            <p class="text-xs sm:text-sm text-rose-100 mt-1 leading-relaxed">
+                                Tu último cobro automático fue rechazado por tu entidad bancaria. Puedes reintentar el cobro ahora con tu tarjeta actual o registrar una tarjeta diferente para reactivar tu taller al instante.
+                            </p>
+                        </div>
                     </div>
-                    <div>
-                        <h2 class="text-base font-extrabold text-white">
-                            Tu periodo de prueba de 15 días ha finalizado
-                        </h2>
-                        <p class="text-xs sm:text-sm text-rose-200 mt-1 leading-relaxed">
-                            Para continuar gestionando tu taller y acceder a tus pedidos, por favor agrega un método de pago válido.
-                        </p>
+
+                    <div class="flex flex-wrap items-center gap-2.5 shrink-0">
+                        {#if tenant.has_payment_method}
+                            <button
+                                type="button"
+                                onclick={handleRetryChargeNow}
+                                disabled={retryingCharge}
+                                class="px-4 py-3 rounded-xl bg-white text-rose-900 font-extrabold text-xs sm:text-sm hover:bg-rose-50 shadow-lg transition-transform active:scale-95 whitespace-nowrap cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
+                            >
+                                {#if retryingCharge}
+                                    <span class="animate-spin">⏳</span>
+                                    <span>{retryChargeStage || 'Reintentando cobro...'}</span>
+                                {:else}
+                                    <span>🔄 Reintentar Cobro Ahora</span>
+                                {/if}
+                            </button>
+                        {/if}
+
+                        <button
+                            type="button"
+                            onclick={openModal}
+                            disabled={retryingCharge}
+                            class="px-4 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-xs sm:text-sm border border-rose-400/50 shadow-lg transition-transform active:scale-95 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                        >
+                            💳 Cambiar Tarjeta
+                        </button>
                     </div>
                 </div>
 
-                <button
-                    type="button"
-                    onclick={openModal}
-                    class="px-5 py-3 rounded-xl bg-white text-rose-900 font-extrabold text-xs sm:text-sm hover:bg-rose-50 shadow-lg transition-transform active:scale-95 shrink-0 whitespace-nowrap cursor-pointer"
-                >
-                    💳 Agregar Tarjeta Ahora
-                </button>
+                {#if retryChargeError}
+                    <div class="p-3 rounded-xl bg-rose-950/80 border border-rose-400/40 text-rose-200 text-xs font-semibold flex items-start gap-2">
+                        <span class="shrink-0">❌</span>
+                        <span>{retryChargeError}</span>
+                    </div>
+                {/if}
+            </div>
+        {:else if isWorkshopDisabled}
+            <div class="p-5 rounded-2xl bg-gradient-to-r from-rose-950/80 via-rose-900/60 to-red-950/80 border-2 border-rose-500/80 shadow-xl shadow-rose-950/50 space-y-3">
+                <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                    <div class="flex items-start gap-3.5">
+                        <div class="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-300 flex items-center justify-center text-xl shrink-0">
+                            ⚠️
+                        </div>
+                        <div>
+                            <h2 class="text-base font-extrabold text-white">
+                                {tenant.subscription_status === 'expired'
+                                    ? 'Tu suscripción o periodo de prueba ha expirado'
+                                    : 'Tu periodo de prueba de 15 días ha finalizado'}
+                            </h2>
+                            <p class="text-xs sm:text-sm text-rose-200 mt-1 leading-relaxed">
+                                Para continuar gestionando tu taller y acceder a tus pedidos, por favor regulariza tu método de pago en Wompi.
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center gap-2 shrink-0">
+                        {#if tenant.has_payment_method}
+                            <button
+                                type="button"
+                                onclick={handleRetryChargeNow}
+                                disabled={retryingCharge}
+                                class="px-4 py-3 rounded-xl bg-white text-rose-900 font-extrabold text-xs sm:text-sm hover:bg-rose-50 shadow-lg transition-transform active:scale-95 whitespace-nowrap cursor-pointer disabled:opacity-60"
+                            >
+                                {retryingCharge ? (retryChargeStage || 'Procesando...') : '🔄 Reintentar Cobro Ahora'}
+                            </button>
+                        {/if}
+                        <button
+                            type="button"
+                            onclick={openModal}
+                            disabled={retryingCharge}
+                            class="px-5 py-3 rounded-xl {tenant.has_payment_method ? 'bg-rose-600 hover:bg-rose-500 text-white border border-rose-400/50' : 'bg-white text-rose-900 hover:bg-rose-50'} font-extrabold text-xs sm:text-sm shadow-lg transition-transform active:scale-95 shrink-0 whitespace-nowrap cursor-pointer"
+                        >
+                            💳 {tenant.has_payment_method ? 'Cambiar Tarjeta' : 'Agregar Tarjeta Ahora'}
+                        </button>
+                    </div>
+                </div>
+
+                {#if retryChargeError}
+                    <div class="p-3 rounded-xl bg-rose-950/80 border border-rose-400/40 text-rose-200 text-xs font-semibold flex items-start gap-2">
+                        <span class="shrink-0">❌</span>
+                        <span>{retryChargeError}</span>
+                    </div>
+                {/if}
             </div>
         {:else if !isTrialExpired && !tenant.has_payment_method}
             <div class="p-4 rounded-2xl bg-gradient-to-r from-amber-500/10 via-amber-500/5 to-transparent border border-amber-500/30 flex items-center justify-between gap-4">
@@ -692,9 +831,13 @@
                             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>
                             Suscripción Activa
                         </span>
-                    {:else if isTrialExpired && !tenant.has_payment_method}
+                    {:else if tenant.subscription_status === 'past_due'}
                         <span class="px-3 py-1 rounded-full text-xs font-extrabold bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30">
-                            🛑 Prueba Expirada
+                            ⚠️ Pago Pendiente (Rechazado)
+                        </span>
+                    {:else if isWorkshopDisabled}
+                        <span class="px-3 py-1 rounded-full text-xs font-extrabold bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30">
+                            🛑 Suscripción Expirada
                         </span>
                     {:else}
                         <span class="px-3 py-1 rounded-full text-xs font-extrabold bg-[#4F46E5]/15 text-[#4F46E5] dark:text-indigo-400 border border-[#4F46E5]/30">

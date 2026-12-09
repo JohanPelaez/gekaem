@@ -6,14 +6,21 @@ namespace App\Actions\Auth;
 
 use App\Models\Tenant;
 use App\Models\User;
+use App\Services\WompiService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 
 class RegisterTenantAction
 {
+    public function __construct(
+        protected WompiService $wompiService
+    ) {}
+
     /**
      * Register a new Tenant with default settings, create the owner User,
+     * optionally register a Wompi CARD payment source atomically without charging today,
      * seed default workflow/stages/statuses, and link the owner.
      *
      * @param array{
@@ -23,9 +30,17 @@ class RegisterTenantAction
      *     password: string,
      *     plan?: string|null,
      *     plan_type?: string|null,
-     *     billing_cycle?: string|null
+     *     billing_cycle?: string|null,
+     *     card_token?: string|null,
+     *     acceptance_token?: string|null,
+     *     accept_personal_auth?: string|null,
+     *     card_brand?: string|null,
+     *     card_last_four?: string|null,
+     *     card_exp_month?: string|null,
+     *     card_exp_year?: string|null
      * } $data
      * @return array{0: User, 1: Tenant}
+     * @throws ValidationException
      */
     public function execute(array $data): array
     {
@@ -47,6 +62,7 @@ class RegisterTenantAction
             }
 
             $trialEnds = now()->addDays(15);
+            $ownerEmail = Str::lower(trim($data['email']));
 
             $settings = [
                 'currency' => 'COP',
@@ -63,6 +79,7 @@ class RegisterTenantAction
             $tenant = Tenant::create([
                 'name' => $workshopName,
                 'slug' => $slug,
+                'email' => $ownerEmail,
                 'daily_productive_minutes' => 480,
                 'default_buffer_percent' => 20,
                 'settings' => $settings,
@@ -75,6 +92,7 @@ class RegisterTenantAction
                 'extra_workflows' => 0,
                 'paid_seats' => $isPro ? 4 : 1,
                 'payment_gateway' => 'wompi',
+                'payment_retry_count' => 0,
             ]);
 
             // Inicializar estados Kanban, Flujo de producción y Unidades de medida
@@ -83,7 +101,7 @@ class RegisterTenantAction
             /** @var User $user */
             $user = User::create([
                 'name' => trim($data['owner_name']),
-                'email' => Str::lower(trim($data['email'])),
+                'email' => $ownerEmail,
                 'password' => Hash::make($data['password']),
                 'is_super_admin' => false,
                 'current_tenant_id' => $tenant->id,
@@ -93,8 +111,42 @@ class RegisterTenantAction
                 'role' => 'owner',
             ]);
 
+            // Si el usuario optó por registrar tarjeta durante el registro, crear el payment_source en Wompi atómicamente (sin cobrar hoy)
+            if (!empty($data['card_token'])) {
+                try {
+                    $source = $this->wompiService->createPaymentSource(
+                        (string) $data['card_token'],
+                        $ownerEmail,
+                        (string) ($data['acceptance_token'] ?? ''),
+                        (string) ($data['accept_personal_auth'] ?? '')
+                    );
+                } catch (\Throwable $e) {
+                    throw ValidationException::withMessages([
+                        'card_token' => 'No pudimos registrar tu tarjeta en Wompi: ' . $e->getMessage(),
+                    ]);
+                }
+
+                $paymentSourceId = (string) $source['id'];
+                $cardBrand = strtoupper(trim((string) ($data['card_brand'] ?? 'CARD')));
+                $rawLastFour = (string) ($data['card_last_four'] ?? '');
+                $cardLastFour = substr(preg_replace('/\D/', '', $rawLastFour) ?: $rawLastFour, -4);
+                $rawExpMonth = (string) ($data['card_exp_month'] ?? '');
+                $cardExpMonth = str_pad(preg_replace('/\D/', '', $rawExpMonth) ?: $rawExpMonth, 2, '0', STR_PAD_LEFT);
+                $rawExpYear = (string) ($data['card_exp_year'] ?? '');
+                $cardExpYear = preg_replace('/\D/', '', $rawExpYear) ?: $rawExpYear;
+
+                $tenant->update([
+                    'wompi_payment_source_id' => $paymentSourceId,
+                    'payment_method_token' => $paymentSourceId,
+                    'payment_gateway' => 'wompi',
+                    'card_brand' => $cardBrand,
+                    'card_last_four' => $cardLastFour,
+                    'card_exp_month' => $cardExpMonth,
+                    'card_exp_year' => $cardExpYear,
+                ]);
+            }
+
             return [$user, $tenant];
         });
     }
 }
-

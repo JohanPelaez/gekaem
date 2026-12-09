@@ -32,6 +32,29 @@ class BillingController extends Controller
     }
 
     /**
+     * Public Wompi acceptance endpoint for registration (no auth required, throttled).
+     */
+    public function publicWompiAcceptance(WompiService $wompiService): JsonResponse
+    {
+        try {
+            $tokens = $wompiService->getMerchantAcceptanceTokens();
+
+            return response()->json([
+                'public_key' => config('services.wompi.public_key'),
+                'base_url' => config('services.wompi.base_url'),
+                'acceptance_token' => $tokens['acceptance_token'],
+                'acceptance_permalink' => $tokens['acceptance_permalink'],
+                'personal_auth_token' => $tokens['personal_auth_token'],
+                'personal_auth_permalink' => $tokens['personal_auth_permalink'],
+            ]);
+        } catch (\Throwable $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+            ], 502);
+        }
+    }
+
+    /**
      * Return Wompi acceptance tokens, PDF permalinks, public key, and API base URL.
      */
     public function wompiAcceptance(Request $request, WompiService $wompiService): JsonResponse

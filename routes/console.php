@@ -9,4 +9,5 @@ Artisan::command('inspire', function () {
 })->purpose('Display an inspiring quote');
 
 Schedule::command('trash:purge')->daily();
-Schedule::command('subscriptions:charge-due')->dailyAt('06:00');
+Schedule::command('subscriptions:charge-due')->hourly()->withoutOverlapping();
+Schedule::command('subscriptions:reconcile-pending')->everyFifteenMinutes()->withoutOverlapping();

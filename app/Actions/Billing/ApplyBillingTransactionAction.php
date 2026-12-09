@@ -74,6 +74,8 @@ class ApplyBillingTransactionAction
                     $tenant->billing_cycle = $billingCycle;
                     $tenant->subscription_status = 'active';
                     $tenant->current_period_ends_at = $newPeriodEndsAt;
+                    $tenant->payment_retry_count = 0;
+                    $tenant->past_due_since = null;
                     $tenant->paid_seats = max($baseSeats + $extraSeats, (int) ($tenant->paid_seats ?? 1));
                     $tenant->settings = $settings;
                     $tenant->save();
@@ -97,17 +99,17 @@ class ApplyBillingTransactionAction
                 $lockedTx->applied_at = now();
             } elseif (
                 in_array($status, ['DECLINED', 'ERROR', 'VOIDED'], true)
-                && $lockedTx->purpose === 'renewal'
+                && in_array($lockedTx->purpose, ['subscription', 'renewal'], true)
+                && $lockedTx->applied_at === null
                 && $tenant !== null
             ) {
-                $isDue = ($tenant->current_period_ends_at !== null && $tenant->current_period_ends_at->isPast())
-                    || ($tenant->subscription_status === 'trialing' && $tenant->isTrialExpired())
-                    || in_array($tenant->subscription_status, ['past_due', 'expired', 'unpaid'], true);
+                $retryCount = (int) ($tenant->payment_retry_count ?? 0) + 1;
+                $tenant->payment_retry_count = $retryCount;
+                $tenant->past_due_since = $tenant->past_due_since ?? now();
+                $tenant->subscription_status = $retryCount >= 3 ? 'expired' : 'past_due';
+                $tenant->save();
 
-                if ($isDue) {
-                    $tenant->subscription_status = 'past_due';
-                    $tenant->save();
-                }
+                $lockedTx->applied_at = now();
             }
 
             $lockedTx->save();

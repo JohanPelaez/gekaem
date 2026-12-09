@@ -18,13 +18,12 @@ class RegisterRequest extends FormRequest
 
     /**
      * Get the validation rules that apply to the request.
+     * Raw card numbers and CVC are strictly forbidden on the backend (PCI-DSS).
      *
      * @return array<string, list<string>>
      */
     public function rules(): array
     {
-        $hasCard = $this->boolean('with_card') || !empty($this->input('card_number'));
-
         return [
             'owner_name' => ['required', 'string', 'max:150'],
             'workshop_name' => ['required', 'string', 'max:150'],
@@ -33,13 +32,13 @@ class RegisterRequest extends FormRequest
             'plan_type' => ['nullable', 'string', 'in:basic,pro'],
             'plan' => ['nullable', 'string', 'in:basic,pro,standard'],
             'billing_cycle' => ['nullable', 'string', 'in:monthly,annual'],
-            'with_card' => ['nullable', 'boolean'],
-            'card_number' => [$hasCard ? 'required' : 'nullable', 'string', 'min:13', 'max:25'],
-            'cardholder_name' => ['nullable', 'string', 'max:150'],
-            'expiration_month' => [$hasCard ? 'required' : 'nullable', 'string', 'max:2'],
-            'expiration_year' => [$hasCard ? 'required' : 'nullable', 'string', 'max:4'],
-            'cvv' => [$hasCard ? 'required' : 'nullable', 'string', 'min:3', 'max:4'],
-            'payment_method_type' => ['nullable', 'string', 'max:50'],
+            'card_token' => ['nullable', 'string', 'max:255'],
+            'acceptance_token' => ['required_with:card_token', 'nullable', 'string'],
+            'accept_personal_auth' => ['required_with:card_token', 'nullable', 'string'],
+            'card_brand' => ['required_with:card_token', 'nullable', 'string', 'max:50'],
+            'card_last_four' => ['required_with:card_token', 'nullable', 'digits:4'],
+            'card_exp_month' => ['required_with:card_token', 'nullable', 'string', 'max:2'],
+            'card_exp_year' => ['required_with:card_token', 'nullable', 'string', 'max:4'],
         ];
     }
 
@@ -59,11 +58,13 @@ class RegisterRequest extends FormRequest
             'password.required' => 'La contraseña es obligatoria.',
             'password.min' => 'La contraseña debe tener al menos 8 caracteres.',
             'password.confirmed' => 'La confirmación de la contraseña no coincide.',
-            'card_number.required' => 'Ingresa el número de tu tarjeta para agregar el método de pago.',
-            'expiration_month.required' => 'El mes de expiración es obligatorio.',
-            'expiration_year.required' => 'El año de expiración es obligatorio.',
-            'cvv.required' => 'El código de seguridad CVV es obligatorio.',
+            'acceptance_token.required_with' => 'Debes aceptar los términos y condiciones de Wompi para registrar tu tarjeta.',
+            'accept_personal_auth.required_with' => 'Debes aceptar la autorización de datos personales de Wompi para registrar tu tarjeta.',
+            'card_brand.required_with' => 'La franquicia de la tarjeta es obligatoria.',
+            'card_last_four.required_with' => 'Los últimos 4 dígitos de la tarjeta son obligatorios.',
+            'card_last_four.digits' => 'Los últimos 4 dígitos de la tarjeta deben ser numéricos.',
+            'card_exp_month.required_with' => 'El mes de expiración de la tarjeta es obligatorio.',
+            'card_exp_year.required_with' => 'El año de expiración de la tarjeta es obligatorio.',
         ];
     }
 }
-
