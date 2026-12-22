@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Middleware;
 
 use App\Models\User;
+use App\Services\AuthLogService;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -34,6 +35,15 @@ class EnsureSingleActiveSession
             }
 
             if ($dbToken !== $sessionToken) {
+                $request->attributes->set('skip_logout_audit', true);
+                app(AuthLogService::class)->record(
+                    'session_replaced',
+                    $user,
+                    $user->email,
+                    $request,
+                    ['reason' => 'new_device_login']
+                );
+
                 Auth::guard('web')->logout();
                 $request->session()->invalidate();
                 $request->session()->regenerateToken();

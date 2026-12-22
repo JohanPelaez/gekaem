@@ -1,6 +1,6 @@
 <script>
     import { untrack } from 'svelte';
-    import { router } from '@inertiajs/svelte';
+    import { Link, router } from '@inertiajs/svelte';
     import AppLayout from '../../Layouts/AppLayout.svelte';
     import SuperAdminWompiTestModal from '../../Components/SuperAdminWompiTestModal.svelte';
 
@@ -147,6 +147,12 @@
                 </p>
             </div>
             <div class="flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-auto">
+                <Link
+                    href="/super-admin/audit"
+                    class="px-4 py-2.5 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-800 dark:text-cyan-300 border border-cyan-500/35 font-semibold text-xs transition-colors shadow-sm flex items-center gap-2"
+                >
+                    <span>📊 Movimientos y Auditoría</span>
+                </Link>
                 <button
                     type="button"
                     onclick={openWompiTestModal}
