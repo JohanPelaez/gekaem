@@ -44,6 +44,7 @@ return [
         'private_key' => env('WOMPI_PRIVATE_KEY'),
         'events_secret' => env('WOMPI_EVENTS_SECRET'),
         'integrity_secret' => env('WOMPI_INTEGRITY_SECRET'),
+        'min_amount_cop' => (int) env('WOMPI_MIN_AMOUNT_COP', 1500),
     ],
 
 ];

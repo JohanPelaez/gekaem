@@ -19,7 +19,7 @@ class RunWompiPseDiagnosticAction
     ) {}
 
     /**
-     * Initialize a $1.000 COP diagnostic PSE transaction via Wompi without modifying any Tenant.
+     * Initialize a $1.500 COP diagnostic PSE transaction via Wompi without modifying any Tenant.
      *
      * @param array<string, mixed> $validated
      * @return array{transaction_id: int, wompi_transaction_id: string, async_payment_url: string}
@@ -28,15 +28,16 @@ class RunWompiPseDiagnosticAction
     {
         $email = (string) ($user->email ?: 'admin@gekaem.com');
         $tenantId = $user->current_tenant_id ?? ($user->tenant_id ?? null);
+        $testAmountCop = WompiService::minAmountCop();
 
         /** @var BillingTransaction $tx */
-        $tx = DB::transaction(function () use ($tenantId): BillingTransaction {
+        $tx = DB::transaction(function () use ($tenantId, $testAmountCop): BillingTransaction {
             return BillingTransaction::create([
                 'tenant_id' => $tenantId,
                 'purpose' => 'diagnostic_test',
                 'payment_method_type' => 'PSE',
-                'amount' => 1000,
-                'amount_in_cents' => 100000,
+                'amount' => $testAmountCop,
+                'amount_in_cents' => $testAmountCop * 100,
                 'currency' => 'COP',
                 'status' => 'PENDING',
                 'reference' => 'GIP-TEST-PSE-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(4)),
@@ -47,7 +48,7 @@ class RunWompiPseDiagnosticAction
             $wompiData = $this->wompiService->createPseTransaction([
                 'acceptance_token' => (string) $validated['acceptance_token'],
                 'accept_personal_auth' => (string) $validated['accept_personal_auth'],
-                'amount_cop' => 1000,
+                'amount_cop' => $testAmountCop,
                 'customer_email' => $email,
                 'reference' => $tx->reference,
                 'redirect_url' => route('super-admin.wompi-test.callback'),
@@ -55,7 +56,7 @@ class RunWompiPseDiagnosticAction
                 'user_legal_id_type' => (string) $validated['user_legal_id_type'],
                 'user_legal_id' => (string) $validated['user_legal_id'],
                 'financial_institution_code' => (string) $validated['financial_institution_code'],
-                'payment_description' => 'Prueba diagnostica Wompi gipPyme 1000 COP',
+                'payment_description' => "Prueba diagnostica Wompi gipPyme {$testAmountCop} COP",
                 'phone_number' => (string) $validated['phone_number'],
                 'full_name' => (string) $validated['full_name'],
             ]);

@@ -152,7 +152,7 @@
                     onclick={openWompiTestModal}
                     class="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-500/35 font-semibold text-xs transition-colors shadow-sm flex items-center gap-2"
                 >
-                    <span>🧪 Probar Pasarela Wompi ($1.000 COP)</span>
+                    <span>🧪 Probar Pasarela Wompi ($1.500 COP)</span>
                 </button>
                 <button
                     type="button"
@@ -584,7 +584,7 @@
     </div>
 {/if}
 
-<!-- MODAL DIAGNÓSTICO DE PASARELA WOMPI ($1.000 COP) -->
+<!-- MODAL DIAGNÓSTICO DE PASARELA WOMPI ($1.500 COP) -->
 <SuperAdminWompiTestModal
     open={showWompiTestModal}
     initialTransactionId={wompiTestInitialTxId}

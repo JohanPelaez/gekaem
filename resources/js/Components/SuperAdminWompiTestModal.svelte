@@ -14,6 +14,7 @@
     let configError = $state('');
 
     let mode = $state('sandbox');
+    let testAmountCop = $state(1500);
     let acceptance = $state(null);
     let acceptanceError = $state('');
     let banks = $state([]);
@@ -59,6 +60,7 @@
     let pollingRunId = 0;
 
     let isProduction = $derived(mode === 'production');
+    let formattedTestAmount = $derived(Number(testAmountCop || 1500).toLocaleString('es-CO'));
 
     $effect(() => {
         const isOpen = open;
@@ -92,6 +94,7 @@
             }
 
             mode = data.mode ?? 'sandbox';
+            testAmountCop = Number(data.test_amount_cop) > 0 ? Number(data.test_amount_cop) : 1500;
             acceptance = data.acceptance ?? null;
             acceptanceError = data.acceptance_error ?? '';
             banks = Array.isArray(data.banks) ? data.banks : [];
@@ -343,12 +346,12 @@
                 <div class="space-y-2">
                     <div class="flex flex-wrap items-center gap-2">
                         <h3 class="text-base font-bold text-slate-900 dark:text-white">
-                            🧪 Diagnóstico de Pasarela Wompi ($1.000 COP)
+                            🧪 Diagnóstico de Pasarela Wompi (${formattedTestAmount} COP)
                         </h3>
                         {#if !loadingConfig}
                             {#if isProduction}
                                 <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-500/40">
-                                    🔴 AMBIENTE PRODUCCIÓN — Se cobrarán $1.000 COP reales a tu tarjeta o cuenta bancaria
+                                    🔴 AMBIENTE PRODUCCIÓN — Se cobrarán ${formattedTestAmount} COP reales a tu tarjeta o cuenta bancaria
                                 </span>
                             {:else}
                                 <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-50 dark:bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-500/40">
@@ -358,7 +361,7 @@
                         {/if}
                     </div>
                     <p class="text-xs text-slate-500 dark:text-slate-400">
-                        Prueba aislada de $1.000 COP (<code class="font-mono text-[11px]">purpose = diagnostic_test</code>). No altera suscripciones, fechas de corte ni cupos de ningún taller.
+                        Prueba aislada de ${formattedTestAmount} COP (<code class="font-mono text-[11px]">purpose = diagnostic_test</code>). No altera suscripciones, fechas de corte ni cupos de ningún taller.
                     </p>
                 </div>
                 <button
@@ -452,7 +455,7 @@
                                 ? 'border-[#4F46E5] text-[#4F46E5] dark:text-indigo-400'
                                 : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}"
                         >
-                            💳 Probar Tarjeta ($1.000 COP)
+                            💳 Probar Tarjeta (${formattedTestAmount} COP)
                         </button>
                         <button
                             type="button"
@@ -461,7 +464,7 @@
                                 ? 'border-[#4F46E5] text-[#4F46E5] dark:text-indigo-400'
                                 : 'border-transparent text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'}"
                         >
-                            🏦 Probar PSE ($1.000 COP)
+                            🏦 Probar PSE (${formattedTestAmount} COP)
                         </button>
                     </div>
 
@@ -618,7 +621,7 @@
                                     disabled={submittingCard || !acceptance}
                                     class="px-4 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-bold text-xs shadow-sm transition disabled:opacity-50 shrink-0"
                                 >
-                                    {submittingCard ? 'Procesando cobro...' : '💳 Ejecutar Cobro de Prueba ($1.000 COP)'}
+                                    {submittingCard ? 'Procesando cobro...' : '💳 Ejecutar Cobro de Prueba ($' + formattedTestAmount + ' COP)'}
                                 </button>
                             </div>
                         </form>
@@ -791,7 +794,7 @@
                                     disabled={submittingPse || !acceptance || banks.length === 0}
                                     class="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-sm transition disabled:opacity-50"
                                 >
-                                    {submittingPse ? 'Conectando con PSE...' : '🏦 Ir al Banco y Pagar $1.000 COP por PSE →'}
+                                    {submittingPse ? 'Conectando con PSE...' : '🏦 Ir al Banco y Pagar $' + formattedTestAmount + ' COP por PSE →'}
                                 </button>
                             </div>
                         </form>

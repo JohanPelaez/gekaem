@@ -11,6 +11,8 @@ use RuntimeException;
 
 class WompiService
 {
+    public const MIN_AMOUNT_COP = 1500;
+
     protected string $baseUrl;
     protected string $publicKey;
     protected string $privateKey;
@@ -24,6 +26,28 @@ class WompiService
         $this->privateKey = (string) config('services.wompi.private_key', '');
         $this->eventsSecret = (string) config('services.wompi.events_secret', '');
         $this->integritySecret = (string) config('services.wompi.integrity_secret', '');
+    }
+
+    /**
+     * Return the configured minimum transaction amount in COP allowed by Wompi.
+     */
+    public static function minAmountCop(): int
+    {
+        $configured = (int) config('services.wompi.min_amount_cop', self::MIN_AMOUNT_COP);
+
+        return $configured > 0 ? $configured : self::MIN_AMOUNT_COP;
+    }
+
+    /**
+     * Validate that a COP amount meets the Wompi minimum transaction requirement.
+     */
+    protected function assertMinimumAmountCop(int $amountCop): void
+    {
+        $minAmountCop = self::minAmountCop();
+        if ($amountCop < $minAmountCop) {
+            $formattedMin = number_format($minAmountCop, 0, ',', '.');
+            throw new RuntimeException("El monto mínimo de transacción permitido por Wompi es de \${$formattedMin} COP.");
+        }
     }
 
     /**
@@ -142,6 +166,8 @@ class WompiService
         if ($this->privateKey === '') {
             throw new RuntimeException('La llave privada de Wompi (WOMPI_PRIVATE_KEY) no está configurada.');
         }
+
+        $this->assertMinimumAmountCop($amountCop);
 
         $amountInCents = $amountCop * 100;
         $signature = $this->generateIntegritySignature($reference, $amountInCents, 'COP');
@@ -279,7 +305,10 @@ class WompiService
             throw new RuntimeException('La llave privada de Wompi (WOMPI_PRIVATE_KEY) no está configurada.');
         }
 
-        $amountInCents = ((int) $params['amount_cop']) * 100;
+        $amountCop = (int) $params['amount_cop'];
+        $this->assertMinimumAmountCop($amountCop);
+
+        $amountInCents = $amountCop * 100;
         $reference = (string) $params['reference'];
         $signature = $this->generateIntegritySignature($reference, $amountInCents, 'COP');
 

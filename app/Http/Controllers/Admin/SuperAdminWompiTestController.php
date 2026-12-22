@@ -61,6 +61,7 @@ class SuperAdminWompiTestController extends Controller
 
         return response()->json([
             'mode' => (string) config('services.wompi.mode', 'sandbox'),
+            'test_amount_cop' => WompiService::minAmountCop(),
             'acceptance' => $acceptance,
             'acceptance_error' => $acceptanceError,
             'banks' => $banks,
@@ -70,7 +71,7 @@ class SuperAdminWompiTestController extends Controller
     }
 
     /**
-     * Execute a $1.000 COP diagnostic CARD charge via Wompi.
+     * Execute a $1.500 COP diagnostic CARD charge via Wompi.
      */
     public function testCard(
         SuperAdminWompiCardTestRequest $request,
@@ -95,7 +96,7 @@ class SuperAdminWompiTestController extends Controller
     }
 
     /**
-     * Initialize a $1.000 COP diagnostic PSE charge via Wompi.
+     * Initialize a $1.500 COP diagnostic PSE charge via Wompi.
      */
     public function testPse(
         SuperAdminWompiPseTestRequest $request,

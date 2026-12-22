@@ -18,7 +18,7 @@ class RunWompiCardDiagnosticAction
     ) {}
 
     /**
-     * Execute a $1.000 COP diagnostic CARD charge via Wompi without modifying any Tenant.
+     * Execute a $1.500 COP diagnostic CARD charge via Wompi without modifying any Tenant.
      *
      * @param array<string, mixed> $validated
      * @return array{transaction: BillingTransaction, payment_source_id: int|string}
@@ -26,6 +26,7 @@ class RunWompiCardDiagnosticAction
     public function execute(User $user, array $validated): array
     {
         $email = (string) ($user->email ?: 'admin@gekaem.com');
+        $testAmountCop = WompiService::minAmountCop();
 
         $paymentSource = $this->wompiService->createPaymentSource(
             (string) $validated['card_token'],
@@ -37,13 +38,13 @@ class RunWompiCardDiagnosticAction
         $tenantId = $user->current_tenant_id ?? ($user->tenant_id ?? null);
 
         /** @var BillingTransaction $tx */
-        $tx = DB::transaction(function () use ($tenantId): BillingTransaction {
+        $tx = DB::transaction(function () use ($tenantId, $testAmountCop): BillingTransaction {
             return BillingTransaction::create([
                 'tenant_id' => $tenantId,
                 'purpose' => 'diagnostic_test',
                 'payment_method_type' => 'CARD',
-                'amount' => 1000,
-                'amount_in_cents' => 100000,
+                'amount' => $testAmountCop,
+                'amount_in_cents' => $testAmountCop * 100,
                 'currency' => 'COP',
                 'status' => 'PENDING',
                 'reference' => 'GIP-TEST-CARD-' . now()->format('YmdHis') . '-' . Str::upper(Str::random(4)),
@@ -53,7 +54,7 @@ class RunWompiCardDiagnosticAction
         try {
             $chargeData = $this->wompiService->chargePaymentSource(
                 $paymentSource['id'],
-                1000,
+                $testAmountCop,
                 $tx->reference,
                 $email,
                 false
