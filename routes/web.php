@@ -129,6 +129,7 @@ Route::middleware(['auth', EnsureSingleActiveSession::class, EnsureSubscriptionA
             Route::put('/{order}', [OrderController::class, 'update'])->name('update');
             Route::post('/{order}/restore', [OrderController::class, 'restoreFromHistory'])->name('restore');
             Route::post('/predict', [OrderController::class, 'predict'])->name('predict');
+            Route::get('/{order}/purchase-order', [OrderController::class, 'purchaseOrder'])->name('purchase-order.pdf');
             Route::patch('/{order}/deliver', [OrderController::class, 'markDelivered'])->name('deliver');
             Route::post('/{order}/payments', [OrderPaymentController::class, 'store'])->name('payments.store');
             Route::delete('/{order}/payments/{payment}', [OrderPaymentController::class, 'destroyForOrder'])->name('payments.destroy');

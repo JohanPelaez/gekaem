@@ -3,6 +3,7 @@
     import { Link, router } from '@inertiajs/svelte';
     import AppLayout from '../../Layouts/AppLayout.svelte';
     import OrderPaymentsManager from '../../Components/OrderPaymentsManager.svelte';
+    import PurchaseOrderModal from '../../Components/PurchaseOrderModal.svelte';
     import { getTaskProductName, getTaskVariantSummary, getTaskFullLabel } from '../../Utils/taskDisplay.js';
     import { csrfFetch } from '../../Utils/csrfFetch.js';
 
@@ -37,6 +38,38 @@
     // Modal rápido de Abonos / Pagos (útil para envíos contraentrega con saldo pendiente)
     let paymentModalOpen = $state(false);
     let selectedOrderForPayment = $state(null);
+
+    // Modal de Orden de Pedido (PDF)
+    let showPurchaseOrderModal = $state(false);
+    let purchaseOrderTarget = $state(null);
+
+    // Menú contextual de acciones por fila en tabla
+    let openActionMenuOrderId = $state(null);
+    let menuCoords = $state({ top: 0, right: 0, rectTop: 0, openUpwards: false });
+
+    function toggleActionMenu(e, orderId) {
+        e.stopPropagation();
+        if (openActionMenuOrderId === orderId) {
+            openActionMenuOrderId = null;
+            return;
+        }
+        const rect = e.currentTarget.getBoundingClientRect();
+        const openUpwards = window.innerHeight - rect.bottom < 190;
+        menuCoords = {
+            top: rect.bottom + 6,
+            right: Math.max(12, window.innerWidth - rect.right),
+            rectTop: rect.top,
+            openUpwards,
+        };
+        openActionMenuOrderId = orderId;
+    }
+
+    function openPurchaseOrderModal(order) {
+        openActionMenuOrderId = null;
+        if (!order?.id) return;
+        purchaseOrderTarget = order;
+        showPurchaseOrderModal = true;
+    }
 
     // Toast de éxito / error
     let toast = $state({ visible: false, type: 'success', message: '' });
@@ -553,24 +586,57 @@
 
                                     <!-- Acciones -->
                                     <td class="p-4 align-top text-right">
-                                        <div class="flex items-center justify-end gap-2">
+                                        <div class="inline-flex items-center justify-end">
                                             <button
                                                 type="button"
-                                                onclick={() => openPaymentModal(order)}
-                                                class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] text-[11px] font-semibold transition"
-                                                title="Ver o registrar abonos de este pedido"
+                                                onclick={(e) => toggleActionMenu(e, order.id)}
+                                                class="w-8 h-8 flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#0B0F17] border border-transparent hover:border-slate-200 dark:hover:border-[#26334D] transition font-bold text-xs"
+                                                title="Acciones del pedido"
+                                                aria-label={`Acciones del pedido #${order.order_number}`}
                                             >
-                                                💳 Abonos
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onclick={() => openRestoreModal(order)}
-                                                class="px-3 py-1.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-[11px] font-bold shadow-xs transition flex items-center gap-1"
-                                            >
-                                                <span>↩️</span>
-                                                <span>Devolver al Tablero</span>
+                                                •••
                                             </button>
                                         </div>
+
+                                        {#if openActionMenuOrderId === order.id}
+                                            <div
+                                                role="menu"
+                                                tabindex="-1"
+                                                class="fixed z-[9999] w-52 rounded-xl bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] shadow-xl py-1 text-left divide-y divide-slate-100 dark:divide-[#26334D]/60"
+                                                style="right: {menuCoords.right}px; {menuCoords.openUpwards ? `bottom: ${window.innerHeight - menuCoords.rectTop + 6}px;` : `top: ${menuCoords.top}px;`}"
+                                                onclick={(e) => e.stopPropagation()}
+                                                onkeydown={(e) => { if (e.key === 'Escape') openActionMenuOrderId = null; }}
+                                            >
+                                                <div class="py-0.5">
+                                                    <button
+                                                        type="button"
+                                                        onclick={() => openPurchaseOrderModal(order)}
+                                                        class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-100 dark:hover:bg-[#0B0F17] transition-colors"
+                                                    >
+                                                        <span>📄</span>
+                                                        <span>Orden de Pedido (PDF)</span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onclick={() => { openActionMenuOrderId = null; openPaymentModal(order); }}
+                                                        class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-[#0B0F17] transition-colors"
+                                                    >
+                                                        <span>💳</span>
+                                                        <span>Ver / Registrar Abonos</span>
+                                                    </button>
+                                                </div>
+                                                <div class="py-0.5">
+                                                    <button
+                                                        type="button"
+                                                        onclick={() => { openActionMenuOrderId = null; openRestoreModal(order); }}
+                                                        class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-[#4F46E5] dark:text-indigo-400 font-semibold hover:bg-indigo-50 dark:hover:bg-indigo-950/30 transition-colors"
+                                                    >
+                                                        <span>↩️</span>
+                                                        <span>Devolver al Tablero</span>
+                                                    </button>
+                                                </div>
+                                            </div>
+                                        {/if}
                                     </td>
                                 </tr>
                             {/each}
@@ -653,18 +719,25 @@
                             <span>📦 Enviado: <strong class="text-slate-700 dark:text-slate-200">{formatShippedDate(order.shipped_at || order.updated_at)}</strong></span>
                         </div>
 
-                        <div class="flex items-center gap-2 pt-1">
+                        <div class="flex flex-wrap items-center gap-2 pt-1">
+                            <button
+                                type="button"
+                                onclick={() => openPurchaseOrderModal(order)}
+                                class="flex-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] text-xs font-semibold transition whitespace-nowrap"
+                            >
+                                📄 Orden PDF
+                            </button>
                             <button
                                 type="button"
                                 onclick={() => openPaymentModal(order)}
-                                class="flex-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] text-xs font-semibold transition"
+                                class="flex-1 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] text-xs font-semibold transition whitespace-nowrap"
                             >
                                 💳 Abonos
                             </button>
                             <button
                                 type="button"
                                 onclick={() => openRestoreModal(order)}
-                                class="flex-1 px-3 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold shadow-xs transition"
+                                class="w-full sm:w-auto sm:flex-1 px-3 py-2 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white text-xs font-bold shadow-xs transition whitespace-nowrap"
                             >
                                 ↩️ Devolver al Tablero
                             </button>
@@ -830,4 +903,14 @@
         </button>
     </div>
 {/if}
+
+<svelte:window onclick={() => { openActionMenuOrderId = null; }} />
+
+<PurchaseOrderModal
+    open={showPurchaseOrderModal}
+    order={purchaseOrderTarget}
+    onClose={() => {
+        showPurchaseOrderModal = false;
+    }}
+/>
 

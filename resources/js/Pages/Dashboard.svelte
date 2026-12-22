@@ -3,6 +3,7 @@
     import { Link, router, page } from '@inertiajs/svelte';
     import AppLayout from '../Layouts/AppLayout.svelte';
     import OrderFormModal from '../Components/OrderFormModal.svelte';
+    import PurchaseOrderModal from '../Components/PurchaseOrderModal.svelte';
     import { canViewPrices } from '../Utils/permissions.js';
 
     let {
@@ -33,6 +34,15 @@
     // Modales para Crear / Editar Pedido
     let showOrderModal = $state(false);
     let isEditingOrder = $state(false);
+    let showPurchaseOrderModal = $state(false);
+    let purchaseOrderTarget = $state(null);
+
+    function openPurchaseOrderForOrder(order) {
+        openActionMenuOrderId = null;
+        if (!order?.id) return;
+        purchaseOrderTarget = order;
+        showPurchaseOrderModal = true;
+    }
     let selectedOrderForEdit = $state(null);
 
     // Listas reactivas sincronizadas para Quick Create dentro de OrderFormModal
@@ -792,6 +802,16 @@
                                                         <span>✏️</span>
                                                         <span>Editar Pedido</span>
                                                     </button>
+                                                    {#if hasFinancialAccess && authUser?.role !== 'worker'}
+                                                        <button
+                                                            type="button"
+                                                            onclick={() => openPurchaseOrderForOrder(order)}
+                                                            class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                                                        >
+                                                            <span>📄</span>
+                                                            <span>Orden de Pedido (PDF)</span>
+                                                        </button>
+                                                    {/if}
                                                 </div>
                                                 <div class="py-0.5">
                                                     <button
@@ -906,5 +926,13 @@
     }}
     onClose={() => {
         showOrderModal = false;
+    }}
+/>
+
+<PurchaseOrderModal
+    open={showPurchaseOrderModal}
+    order={purchaseOrderTarget}
+    onClose={() => {
+        showPurchaseOrderModal = false;
     }}
 />

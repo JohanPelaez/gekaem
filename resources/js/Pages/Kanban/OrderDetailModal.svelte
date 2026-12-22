@@ -3,6 +3,7 @@
     import { router, page } from '@inertiajs/svelte';
     import OrderPaymentsManager from '../../Components/OrderPaymentsManager.svelte';
     import ShippingGuideModal from '../../Components/ShippingGuideModal.svelte';
+    import PurchaseOrderModal from '../../Components/PurchaseOrderModal.svelte';
     import { getTaskProductName, getTaskVariantSummary } from '../../Utils/taskDisplay.js';
 
     let {
@@ -30,6 +31,7 @@
 
     // Estado del modal de Guía de Envío
     let showShippingGuideModal = $state(false);
+    let showPurchaseOrderModal = $state(false);
     let localSenderProfile = $state(null);
 
     $effect(() => {
@@ -392,6 +394,18 @@
                         </button>
                     {/if}
 
+                    {#if hasFinancialAccess && authUser?.role !== 'worker'}
+                        <button
+                            type="button"
+                            onclick={() => (showPurchaseOrderModal = true)}
+                            class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#1E293B] hover:border-[#4F46E5] text-slate-800 dark:text-slate-100 text-xs font-semibold transition"
+                            title="Generar, descargar o imprimir Orden de Pedido en PDF"
+                        >
+                            <span>📄</span>
+                            <span>Orden de Pedido</span>
+                        </button>
+                    {/if}
+
                     {#if canGenerateShippingGuide}
                         <button
                             type="button"
@@ -447,5 +461,13 @@
     }}
     onSenderProfileSaved={(updated) => {
         localSenderProfile = { ...updated };
+    }}
+/>
+
+<PurchaseOrderModal
+    open={showPurchaseOrderModal}
+    order={order}
+    onClose={() => {
+        showPurchaseOrderModal = false;
     }}
 />

@@ -7,6 +7,7 @@
     import OrderDateSelector from './OrderDateSelector.svelte';
     import ProductFormModal from './ProductFormModal.svelte';
     import OrderPaymentsManager from './OrderPaymentsManager.svelte';
+    import PurchaseOrderModal from './PurchaseOrderModal.svelte';
 
     /**
      * Componente reutilizable para creación y edición de pedidos (Sprint 6 & 7).
@@ -57,6 +58,7 @@
     // Modales secundarios
     let quickCustomerModalOpen = $state(false);
     let productModalOpen = $state(false);
+    let showPurchaseOrderModal = $state(false);
     let processing = $state(false);
     let formErrorMessage = $state('');
 
@@ -580,8 +582,8 @@
 {#if isOpen}
     <div class="fixed inset-0 z-50 bg-slate-900/60 dark:bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
         <div class="bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] rounded-3xl max-w-4xl w-full p-6 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto text-slate-900 dark:text-slate-100">
-            <div class="flex items-center justify-between border-b border-slate-200 dark:border-[#26334D] pb-3">
-                <div>
+            <div class="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-[#26334D] pb-3">
+                <div class="min-w-0">
                     <h3 class="text-base font-bold text-slate-900 dark:text-white">
                         {isEditing ? `Editar Pedido #${editingOrder?.order_number || editingOrder?.id}` : 'Registrar Nuevo Pedido'}
                     </h3>
@@ -589,7 +591,20 @@
                         {isEditing ? 'Modifica los productos, entrega y detalles del pedido conservando las etapas en Kanban.' : 'Genera las tarjetas de producción en el Tablero Kanban y programa la entrega.'}
                     </p>
                 </div>
-                <button type="button" onclick={closeModal} class="text-slate-400 hover:text-slate-600 dark:hover:text-white p-1 rounded-lg">✕</button>
+                <div class="flex items-center gap-2 shrink-0">
+                    {#if isEditing && editingOrder?.id && hasFinancialAccess}
+                        <button
+                            type="button"
+                            onclick={() => (showPurchaseOrderModal = true)}
+                            class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] text-xs font-semibold transition"
+                            title="Generar, descargar o imprimir Orden de Pedido en PDF"
+                        >
+                            <span>📄</span>
+                            <span>Orden de Pedido</span>
+                        </button>
+                    {/if}
+                    <button type="button" onclick={closeModal} class="text-slate-400 hover:text-slate-600 dark:hover:text-white p-1 rounded-lg">✕</button>
+                </div>
             </div>
 
             {#if formErrorMessage}
@@ -1128,4 +1143,12 @@
     {unitsOfMeasure}
     {errors}
     onSuccess={handleProductCreated}
+/>
+
+<PurchaseOrderModal
+    open={showPurchaseOrderModal}
+    order={editingOrder}
+    onClose={() => {
+        showPurchaseOrderModal = false;
+    }}
 />

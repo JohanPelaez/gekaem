@@ -9,6 +9,7 @@
     import OrderPaymentsManager from '../../Components/OrderPaymentsManager.svelte';
     import ConfirmTrashModal from '../../Components/ConfirmTrashModal.svelte';
     import ShippingGuideModal from '../../Components/ShippingGuideModal.svelte';
+    import PurchaseOrderModal from '../../Components/PurchaseOrderModal.svelte';
     import CalendarView from './CalendarView.svelte';
     import { canViewPrices } from '../../Utils/permissions.js';
     import { getPaymentScheduleAlert } from '../../Utils/paymentScheduleAlerts.js';
@@ -48,11 +49,21 @@
     let showShippingGuideModal = $state(false);
     let shippingGuideOrder = $state(null);
 
+    let showPurchaseOrderModal = $state(false);
+    let purchaseOrderTarget = $state(null);
+
     function openShippingGuideForOrder(order) {
         openActionMenuOrderId = null;
         if (!order?.customer) return;
         shippingGuideOrder = order;
         showShippingGuideModal = true;
+    }
+
+    function openPurchaseOrderForOrder(order) {
+        openActionMenuOrderId = null;
+        if (!order?.id) return;
+        purchaseOrderTarget = order;
+        showPurchaseOrderModal = true;
     }
 
     // Sincronización reactiva local para clientes y productos
@@ -937,6 +948,16 @@
                                                             <span>Gestionar Abonos</span>
                                                         </button>
                                                     {/if}
+                                                    {#if authUser?.role !== 'worker'}
+                                                        <button
+                                                            type="button"
+                                                            onclick={() => openPurchaseOrderForOrder(order)}
+                                                            class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-100 dark:hover:bg-[#0B0F17] transition-colors"
+                                                        >
+                                                            <span>📄</span>
+                                                            <span>Orden de Pedido (PDF)</span>
+                                                        </button>
+                                                    {/if}
                                                     {#if authUser?.role !== 'worker' && order.customer}
                                                         <button
                                                             type="button"
@@ -1226,7 +1247,19 @@
                             </div>
 
                             <!-- Acciones -->
-                            <div class="flex items-center gap-2 self-end lg:self-center shrink-0">
+                            <div class="flex flex-wrap items-center gap-2 self-end lg:self-center shrink-0">
+                                {#if authUser?.role !== 'worker'}
+                                    <button
+                                        type="button"
+                                        onclick={() => openPurchaseOrderForOrder(order)}
+                                        class="px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-bold border border-slate-200 dark:border-[#26334D] transition-colors flex items-center gap-1.5 shadow-sm"
+                                        title="Generar, descargar o imprimir Orden de Pedido en PDF"
+                                    >
+                                        <span>📄</span>
+                                        <span>Orden de Pedido (PDF)</span>
+                                    </button>
+                                {/if}
+
                                 <button
                                     type="button"
                                     onclick={() => openEditOrder(order)}
@@ -1807,6 +1840,14 @@
     }}
     onSenderProfileSaved={(updated) => {
         localSenderProfile = { ...updated };
+    }}
+/>
+
+<PurchaseOrderModal
+    open={showPurchaseOrderModal}
+    order={purchaseOrderTarget}
+    onClose={() => {
+        showPurchaseOrderModal = false;
     }}
 />
 

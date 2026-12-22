@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Actions\Orders\BuildPurchaseOrderDataAction;
 use App\Actions\Orders\CreateOrderAction;
 use App\Actions\Orders\GetOrdersListAction;
 use App\Actions\Orders\MarkOrderDeliveredAction;
@@ -21,9 +22,12 @@ use App\Models\RawMaterial;
 use App\Models\Tenant;
 use App\Models\UnitOfMeasure;
 use App\Models\Workflow;
+use Barryvdh\DomPDF\Facade\Pdf;
+use Illuminate\Contracts\View\View;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response as HttpResponse;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -283,6 +287,37 @@ class OrderController extends Controller
             'order' => $order->fresh(['customer', 'orderStatus', 'productionTasks.currentStage']),
             'target_status' => $targetStatus,
         ]);
+    }
+
+    /**
+     * Generate, preview, download or print the Purchase Order (Orden de Pedido) PDF.
+     */
+    public function purchaseOrder(Request $request, Order $order, BuildPurchaseOrderDataAction $buildData): HttpResponse|View
+    {
+        $tenant = $request->user()?->currentTenant() ?? $this->resolveTenant();
+        abort_if(!$tenant || (int) $order->tenant_id !== (int) $tenant->id, 403, 'El pedido no pertenece a tu taller activo.');
+
+        $showLogo = $request->query('show_logo', '1') !== '0';
+        $showPayments = $request->query('show_payments', '1') !== '0';
+        $data = $buildData->execute($order, $tenant, $showLogo, $showPayments);
+
+        if ($request->query('format') === 'print') {
+            return view('pdf.purchase-order', [...$data, 'isPrint' => true]);
+        }
+
+        $pdf = Pdf::loadView('pdf.purchase-order', [...$data, 'isPrint' => false])
+            ->setPaper('letter', 'portrait')
+            ->setOptions([
+                'isHtml5ParserEnabled' => true,
+                'isRemoteEnabled' => false,
+                'defaultFont' => 'DejaVu Sans',
+            ]);
+
+        $filename = "Orden-Pedido-{$data['orderNumber']}.pdf";
+
+        return $request->query('download', '0') === '1'
+            ? $pdf->download($filename)
+            : $pdf->stream($filename);
     }
 
     /**
