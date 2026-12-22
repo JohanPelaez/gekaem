@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsToMany;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\Storage;
 
 class Tenant extends Model
 {
@@ -21,6 +22,8 @@ class Tenant extends Model
     protected $fillable = [
         'name',
         'slug',
+        'logo_path',
+        'logo_updated_at',
         'shipping_header',
         'tax_id',
         'phone',
@@ -55,6 +58,15 @@ class Tenant extends Model
     ];
 
     /**
+     * The accessors to append to the model's array form.
+     *
+     * @var list<string>
+     */
+    protected $appends = [
+        'logo_url',
+    ];
+
+    /**
      * Get the attributes that should be cast.
      *
      * @return array<string, string>
@@ -62,6 +74,7 @@ class Tenant extends Model
     protected function casts(): array
     {
         return [
+            'logo_updated_at' => 'datetime',
             'daily_productive_minutes' => 'integer',
             'default_buffer_percent' => 'integer',
             'shipping_guide_sequence' => 'integer',
@@ -79,14 +92,72 @@ class Tenant extends Model
     }
 
     /**
+     * Get the public cache-busted URL for the tenant logo, or null if not configured/missing.
+     */
+    public function getLogoUrlAttribute(): ?string
+    {
+        if (empty($this->logo_path) || !Storage::disk('public')->exists($this->logo_path)) {
+            return null;
+        }
+
+        return Storage::disk('public')->url($this->logo_path) . '?v=' . ($this->logo_updated_at?->timestamp ?? time());
+    }
+
+    /**
+     * Get the absolute filesystem path to the tenant logo, or null if unavailable.
+     */
+    public function logoAbsolutePath(): ?string
+    {
+        if (empty($this->logo_path) || !Storage::disk('public')->exists($this->logo_path)) {
+            return null;
+        }
+
+        return Storage::disk('public')->path($this->logo_path);
+    }
+
+    /**
+     * Build a base64 Data URI for embedding the logo in PDFs and printable documents.
+     */
+    public function logoDataUri(): ?string
+    {
+        if (empty($this->logo_path) || !Storage::disk('public')->exists($this->logo_path)) {
+            return null;
+        }
+
+        $contents = Storage::disk('public')->get($this->logo_path);
+        if ($contents === null || $contents === '') {
+            return null;
+        }
+
+        $detectedMime = Storage::disk('public')->mimeType($this->logo_path);
+        $allowedMimes = ['image/png', 'image/jpeg', 'image/webp'];
+
+        if (!is_string($detectedMime) || !in_array($detectedMime, $allowedMimes, true)) {
+            $ext = strtolower(pathinfo($this->logo_path, PATHINFO_EXTENSION));
+            $detectedMime = match ($ext) {
+                'jpg', 'jpeg' => 'image/jpeg',
+                'webp' => 'image/webp',
+                default => 'image/png',
+            };
+        }
+
+        return 'data:' . $detectedMime . ';base64,' . base64_encode($contents);
+    }
+
+    /**
      * Build the normalized sender profile array for shipping guides.
      *
      * @return array<string, mixed>
      */
     public function senderProfile(): array
     {
+        $logoUrl = $this->logo_url;
+
         return [
             'name' => $this->name ?? '',
+            'has_logo' => !empty($this->logo_path) && $logoUrl !== null,
+            'logo_url' => $logoUrl,
+            'logo_data_uri' => $this->logoDataUri(),
             'shipping_header' => $this->shipping_header ?? '',
             'tax_id' => $this->tax_id ?? '',
             'phone' => $this->phone ?? '',

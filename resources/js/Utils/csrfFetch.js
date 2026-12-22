@@ -4,13 +4,20 @@ function getXsrfToken() {
 }
 
 export async function csrfFetch(url, options = {}) {
+    const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+
     const headers = {
-        'Content-Type': 'application/json',
+        ...(isFormData ? {} : { 'Content-Type': 'application/json' }),
         'Accept': 'application/json',
         'X-Requested-With': 'XMLHttpRequest',
         'X-XSRF-TOKEN': getXsrfToken(),
         ...(options.headers || {}),
     };
+
+    if (isFormData) {
+        delete headers['Content-Type'];
+        delete headers['content-type'];
+    }
 
     const metaToken = typeof document !== 'undefined'
         ? document.querySelector('meta[name="csrf-token"]')?.getAttribute('content')

@@ -36,6 +36,8 @@ class ProfileController extends Controller
                     'id' => $tenant->id,
                     'name' => $tenant->name,
                     'slug' => $tenant->slug,
+                    'logo_url' => $tenant->logo_url,
+                    'has_logo' => !empty($tenant->logo_path) && $tenant->logo_url !== null,
                     'shipping_header' => $tenant->shipping_header ?? '',
                     'tax_id' => $tenant->tax_id ?? '',
                     'phone' => $tenant->phone ?? '',

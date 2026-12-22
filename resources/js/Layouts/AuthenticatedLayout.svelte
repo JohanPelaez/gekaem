@@ -420,21 +420,32 @@
         <!-- 2. Información del Taller / Tenant Activo (oculto en modo colapsado) -->
         {#if !isSidebarCollapsed}
             <div class="p-2.5 mx-3 my-2.5 rounded-xl bg-slate-50 dark:bg-[#0B0F17] border border-slate-200/80 dark:border-[#26334D]">
-                <div class="flex items-center justify-between text-xs mb-0.5">
-                    <div class="flex items-center gap-1.5">
-                        <span class="relative flex h-2 w-2">
-                            <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#06B6D4] opacity-75"></span>
-                            <span class="relative inline-flex rounded-full h-2 w-2 bg-[#06B6D4]"></span>
-                        </span>
-                        <span class="uppercase tracking-wider font-bold text-[9px] text-slate-400 dark:text-slate-500">Taller Activo</span>
-                    </div>
-                    {#if auth?.user?.is_super_admin}
-                        <span class="text-[8px] px-1 py-0.2 rounded font-extrabold uppercase bg-purple-500/15 text-purple-700 dark:text-purple-300">Admin</span>
+                <div class="flex items-center gap-2.5">
+                    {#if auth?.tenant?.has_logo && auth?.tenant?.logo_url}
+                        <img
+                            src={auth.tenant.logo_url}
+                            alt={auth?.tenant?.name ?? 'Logo del taller'}
+                            class="w-8 h-8 rounded-lg object-contain bg-white p-0.5 border border-slate-200 dark:border-[#26334D] shrink-0"
+                        />
                     {/if}
+                    <div class="min-w-0 flex-1">
+                        <div class="flex items-center justify-between text-xs mb-0.5">
+                            <div class="flex items-center gap-1.5">
+                                <span class="relative flex h-2 w-2">
+                                    <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-[#06B6D4] opacity-75"></span>
+                                    <span class="relative inline-flex rounded-full h-2 w-2 bg-[#06B6D4]"></span>
+                                </span>
+                                <span class="uppercase tracking-wider font-bold text-[9px] text-slate-400 dark:text-slate-500">Taller Activo</span>
+                            </div>
+                            {#if auth?.user?.is_super_admin}
+                                <span class="text-[8px] px-1 py-0.2 rounded font-extrabold uppercase bg-purple-500/15 text-purple-700 dark:text-purple-300">Admin</span>
+                            {/if}
+                        </div>
+                        <h2 class="font-bold text-xs text-slate-900 dark:text-slate-100 truncate" title={auth?.tenant?.name}>
+                            {auth?.tenant?.name ?? 'Mi Taller'}
+                        </h2>
+                    </div>
                 </div>
-                <h2 class="font-bold text-xs text-slate-900 dark:text-slate-100 truncate" title={auth?.tenant?.name}>
-                    {auth?.tenant?.name ?? 'Mi Taller'}
-                </h2>
                 {#if auth?.user?.is_super_admin && auth?.all_tenants && auth?.all_tenants.length > 0}
                     <div class="mt-1.5 pt-1.5 border-t border-slate-200/60 dark:border-[#26334D]">
                         <select

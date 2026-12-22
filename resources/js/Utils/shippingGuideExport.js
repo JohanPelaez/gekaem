@@ -34,6 +34,77 @@ function buildCityDept(city, department) {
 }
 
 /**
+ * Wait until all images inside a document have finished loading (or errored), with a safety timeout.
+ */
+function waitForDocumentImages(doc, timeoutMs = 2500) {
+    const imgs = Array.from(doc.querySelectorAll('img'));
+    if (imgs.length === 0) {
+        return Promise.resolve();
+    }
+
+    const perImagePromises = imgs.map(
+        (img) =>
+            new Promise((resolve) => {
+                const finish = () => {
+                    if (typeof img.decode === 'function' && img.complete && img.naturalWidth > 0) {
+                        img.decode().catch(() => {}).finally(resolve);
+                    } else {
+                        resolve();
+                    }
+                };
+
+                if (img.complete) {
+                    finish();
+                    return;
+                }
+
+                img.addEventListener('load', finish, { once: true });
+                img.addEventListener('error', resolve, { once: true });
+            }),
+    );
+
+    return Promise.race([
+        Promise.all(perImagePromises),
+        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+    ]);
+}
+
+/**
+ * Load an image URL or Base64 Data URI for high-resolution Canvas 2D drawing.
+ */
+function loadImageForCanvas(src, timeoutMs = 3000) {
+    if (!src) return Promise.resolve(null);
+
+    return new Promise((resolve) => {
+        const img = new Image();
+        let settled = false;
+
+        const done = (result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            resolve(result);
+        };
+
+        const timer = setTimeout(() => done(null), timeoutMs);
+
+        if (!String(src).startsWith('data:')) {
+            img.crossOrigin = 'anonymous';
+        }
+
+        img.onload = () => {
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+                done(img);
+            } else {
+                done(null);
+            }
+        };
+        img.onerror = () => done(null);
+        img.src = src;
+    });
+}
+
+/**
  * Print the shipping guide using a clean hidden iframe with exact B&W print styles.
  */
 export function printShippingGuide({
@@ -44,8 +115,11 @@ export function printShippingGuide({
     recipient,
     observations,
     printFormat = 'thermal',
+    showLogo = true,
 }) {
     const headerTitle = (sender?.shipping_header || sender?.name || 'LOGÍSTICA & ENVÍOS EXPRESS').trim().toUpperCase();
+    const tenantAlt = (sender?.name || headerTitle).trim();
+    const logoSrc = showLogo ? (sender?.logo_data_uri || sender?.logo_url || null) : null;
     const senderCityDept = buildCityDept(sender?.city, sender?.department);
     const isOriginPaid = paymentMode === 'origen';
     const isContraEntrega = !isOriginPaid;
@@ -54,10 +128,19 @@ export function printShippingGuide({
     const pageCss = isThermal
         ? `@page { size: 100mm 150mm; margin: 4mm; }
            body { margin: 0; padding: 0; background: #FFFFFF; }
-           .sheet { width: 100%; }`
+           .sheet { width: 100%; }
+           .brand-logo { max-height: 11mm; max-width: 28mm; }`
         : `@page { size: letter portrait; margin: 12mm; }
            body { margin: 0; padding: 8mm 0; background: #FFFFFF; display: flex; justify-content: center; align-items: flex-start; }
-           .sheet { width: 105mm; min-height: 150mm; border: 1px dashed #666666; padding: 4mm; box-sizing: border-box; }`;
+           .sheet { width: 105mm; min-height: 150mm; border: 1px dashed #666666; padding: 4mm; box-sizing: border-box; }
+           .brand-logo { max-height: 14mm; max-width: 36mm; }`;
+
+    const brandHtml = logoSrc
+        ? `<div class="brand-wrap">
+             <img class="brand-logo" src="${escapeHtml(logoSrc)}" alt="${escapeHtml(tenantAlt)}" onerror="this.style.display='none'" />
+             <div class="brand-box brand-box-with-logo">${escapeHtml(headerTitle)}</div>
+           </div>`
+        : `<div class="brand-box">${escapeHtml(headerTitle)}</div>`;
 
     const html = `<!DOCTYPE html>
 <html lang="es">
@@ -70,6 +153,12 @@ export function printShippingGuide({
     box-sizing: border-box;
     print-color-adjust: exact !important;
     -webkit-print-color-adjust: exact !important;
+  }
+  @media print {
+    * {
+      print-color-adjust: exact !important;
+      -webkit-print-color-adjust: exact !important;
+    }
   }
   body {
     font-family: Arial, Helvetica, sans-serif;
@@ -88,10 +177,24 @@ export function printShippingGuide({
   .top-header {
     display: flex;
     justify-content: space-between;
-    align-items: stretch;
+    align-items: center;
     gap: 8px;
     border-bottom: 2px solid #000000;
     padding-bottom: 6px;
+  }
+  .brand-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 62%;
+    min-width: 0;
+  }
+  .brand-logo {
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    flex-shrink: 0;
+    display: block;
   }
   .brand-box {
     background: #000000;
@@ -105,6 +208,12 @@ export function printShippingGuide({
     align-items: center;
     max-width: 58%;
     word-break: break-word;
+  }
+  .brand-box-with-logo {
+    max-width: none;
+    min-width: 0;
+    font-size: 10px;
+    padding: 5px 7px;
   }
   .meta-box {
     text-align: right;
@@ -229,7 +338,7 @@ export function printShippingGuide({
   <div class="sheet">
     <div class="guide">
       <div class="top-header">
-        <div class="brand-box">${escapeHtml(headerTitle)}</div>
+        ${brandHtml}
         <div class="meta-box">
           <div class="num">GUÍA N.º: ${escapeHtml(guideNumber || '----------')}</div>
           <div><strong>FECHA:</strong> ${escapeHtml(formattedDate)}</div>
@@ -302,18 +411,20 @@ export function printShippingGuide({
     doc.write(html);
     doc.close();
 
-    setTimeout(() => {
-        try {
-            iframe.contentWindow?.focus();
-            iframe.contentWindow?.print();
-        } finally {
-            setTimeout(() => {
-                if (iframe.parentNode) {
-                    iframe.parentNode.removeChild(iframe);
-                }
-            }, 1500);
-        }
-    }, 150);
+    waitForDocumentImages(doc, 2500).then(() => {
+        setTimeout(() => {
+            try {
+                iframe.contentWindow?.focus();
+                iframe.contentWindow?.print();
+            } finally {
+                setTimeout(() => {
+                    if (iframe.parentNode) {
+                        iframe.parentNode.removeChild(iframe);
+                    }
+                }, 1500);
+            }
+        }, 120);
+    });
 }
 
 /**
@@ -397,13 +508,14 @@ function drawLabeledField(ctx, label, value, x, y, maxWidth, fontSize, lineHeigh
 /**
  * Render the Shipping Guide onto a 1000x1400 high-resolution B&W Canvas and download as PNG.
  */
-export function downloadShippingGuidePng({
+export async function downloadShippingGuidePng({
     guideNumber,
     formattedDate,
     paymentMode,
     sender,
     recipient,
     observations,
+    showLogo = true,
 }) {
     const W = 1000;
     const H = 1400;
@@ -415,6 +527,9 @@ export function downloadShippingGuidePng({
     canvas.height = H;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    const logoSrc = showLogo ? (sender?.logo_data_uri || sender?.logo_url || null) : null;
+    const loadedLogo = await loadImageForCanvas(logoSrc);
 
     // Pure white background
     ctx.fillStyle = '#FFFFFF';
@@ -428,32 +543,58 @@ export function downloadShippingGuidePng({
 
     // 1. TOP HEADER
     const headerTitle = (sender?.shipping_header || sender?.name || 'LOGÍSTICA & ENVÍOS EXPRESS').trim().toUpperCase();
-    ctx.font = '900 24px Arial, Helvetica, sans-serif';
-    const brandMaxW = 500;
-    const brandLines = wrapCanvasText(ctx, headerTitle, brandMaxW - 32).slice(0, 2);
-    const brandH = Math.max(72, brandLines.length * 30 + 24);
-    const brandW = 520;
+    const maxHeaderLeftW = 550;
+    let brandX = M;
+    let brandW = 520;
+    let logoDrawW = 0;
+    let logoDrawH = 0;
 
+    if (loadedLogo) {
+        const maxLogoW = 190;
+        const maxLogoH = 92;
+        const scale = Math.min(maxLogoW / loadedLogo.naturalWidth, maxLogoH / loadedLogo.naturalHeight, 1);
+        logoDrawW = Math.max(1, Math.round(loadedLogo.naturalWidth * scale));
+        logoDrawH = Math.max(1, Math.round(loadedLogo.naturalHeight * scale));
+        brandX = M + logoDrawW + 16;
+        brandW = Math.max(220, maxHeaderLeftW - logoDrawW - 16);
+    }
+
+    ctx.font = loadedLogo ? '900 21px Arial, Helvetica, sans-serif' : '900 24px Arial, Helvetica, sans-serif';
+    const lineStep = loadedLogo ? 26 : 30;
+    const brandLines = wrapCanvasText(ctx, headerTitle, brandW - 32).slice(0, 2);
+    const boxH = Math.max(68, brandLines.length * lineStep + 22);
+    const headerRowH = Math.max(boxH, logoDrawH, 74);
+
+    if (loadedLogo) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        const logoY = y + Math.round((headerRowH - logoDrawH) / 2);
+        ctx.drawImage(loadedLogo, M, logoY, logoDrawW, logoDrawH);
+        ctx.restore();
+    }
+
+    const boxY = y + Math.round((headerRowH - boxH) / 2);
     ctx.fillStyle = '#000000';
-    ctx.fillRect(M, y, brandW, brandH);
+    ctx.fillRect(brandX, boxY, brandW, boxH);
 
     ctx.fillStyle = '#FFFFFF';
-    let by = y + (brandH - brandLines.length * 30) / 2 + 2;
+    let by = boxY + (boxH - brandLines.length * lineStep) / 2 + 2;
     for (const line of brandLines) {
-        ctx.fillText(line, M + 18, by);
-        by += 30;
+        ctx.fillText(line, brandX + 16, by);
+        by += lineStep;
     }
 
     // Right side meta (GUÍA N.º & FECHA)
     ctx.fillStyle = '#000000';
     ctx.textAlign = 'right';
     ctx.font = '900 24px Arial, Helvetica, sans-serif';
-    ctx.fillText(`GUÍA N.º: ${guideNumber || '----------'}`, W - M, y + 10);
+    ctx.fillText(`GUÍA N.º: ${guideNumber || '----------'}`, W - M, y + Math.max(8, Math.round((headerRowH - 58) / 2)));
     ctx.font = '700 21px Arial, Helvetica, sans-serif';
-    ctx.fillText(`FECHA: ${formattedDate}`, W - M, y + 44);
+    ctx.fillText(`FECHA: ${formattedDate}`, W - M, y + Math.max(42, Math.round((headerRowH - 58) / 2) + 34));
     ctx.textAlign = 'left';
 
-    y += brandH + 14;
+    y += headerRowH + 14;
     ctx.lineWidth = 4;
     ctx.beginPath();
     ctx.moveTo(M, y);

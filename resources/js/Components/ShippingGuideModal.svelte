@@ -1,6 +1,6 @@
 <script>
     import { untrack } from 'svelte';
-    import { page } from '@inertiajs/svelte';
+    import { page, router } from '@inertiajs/svelte';
     import { csrfFetch } from '../Utils/csrfFetch.js';
     import {
         formatDateDDMMYYYY,
@@ -20,6 +20,10 @@
 
     let resolvedOrder = $derived(initialOrder ?? order);
     let resolvedSenderProfile = $derived(senderProfile ?? page.props.senderProfile ?? null);
+    let authUser = $derived(page.props.auth?.user ?? null);
+    let canEditCompanyLogo = $derived(
+        Boolean(authUser?.is_super_admin || authUser?.role === 'owner'),
+    );
 
     function getTodayIso() {
         const now = new Date();
@@ -35,11 +39,20 @@
     let paymentMode = $state('contraentrega'); // 'origen' | 'contraentrega'
     let observations = $state('');
     let printFormat = $state('thermal'); // 'thermal' | 'letter'
+    let showLogo = $state(true);
+    let logoUploading = $state(false);
+    let logoLoadFailed = $state(false);
+    let logoInputEl = $state(null);
+    let logoFeedback = $state({ type: '', message: '' });
+    let logoToast = $state('');
+    let logoToastTimer = null;
 
     let senderOpen = $state(false);
     let recipientOpen = $state(false);
 
     let sender = $state({
+        logo_url: null,
+        logo_data_uri: null,
         shipping_header: '',
         name: '',
         tax_id: '',
@@ -91,6 +104,16 @@
     let headerDisplay = $derived(
         (sender.shipping_header || sender.name || 'LOGÍSTICA & ENVÍOS EXPRESS').trim().toUpperCase(),
     );
+    let tenantName = $derived(
+        (sender.name || page.props.auth?.tenant?.name || 'Mi Emprendimiento').trim(),
+    );
+    let currentLogoUrl = $derived(
+        sender.logo_url || page.props.auth?.tenant?.logo_url || null,
+    );
+    let hasLogo = $derived(Boolean(currentLogoUrl));
+    let shouldRenderLogo = $derived(
+        showLogo && Boolean(currentLogoUrl) && !logoLoadFailed,
+    );
     let senderCityDept = $derived(
         [sender.city, sender.department].map((v) => String(v || '').trim()).filter(Boolean).join(', '),
     );
@@ -119,6 +142,8 @@
             untrack(() => {
                 // Sender profile
                 const sp = resolvedSenderProfile ?? {};
+                sender.logo_url = sp.logo_url ?? page.props.auth?.tenant?.logo_url ?? null;
+                sender.logo_data_uri = sp.logo_data_uri ?? null;
                 sender.shipping_header = sp.shipping_header ?? '';
                 sender.name = sp.name ?? '';
                 sender.tax_id = sp.tax_id ?? '';
@@ -127,6 +152,10 @@
                 sender.address = sp.address ?? '';
                 sender.city = sp.city ?? '';
                 sender.department = sp.department ?? '';
+
+                showLogo = true;
+                logoLoadFailed = false;
+                logoFeedback = { type: '', message: '' };
 
                 // Open sender accordion automatically if key data is missing
                 senderOpen = !String(sp.tax_id || '').trim() || !String(sp.address || '').trim();
@@ -259,26 +288,129 @@
         }
     }
 
+    function showLogoToastMessage(message) {
+        if (logoToastTimer) {
+            clearTimeout(logoToastTimer);
+        }
+        logoToast = message;
+        logoToastTimer = setTimeout(() => {
+            logoToast = '';
+            logoToastTimer = null;
+        }, 3800);
+    }
+
+    async function handleQuickLogoSelect(e) {
+        const file = e.target?.files?.[0] ?? null;
+        if (logoInputEl) {
+            logoInputEl.value = '';
+        }
+        if (!file || logoUploading || !canEditCompanyLogo) return;
+
+        logoFeedback = { type: '', message: '' };
+
+        const allowedTypes = ['image/png', 'image/jpeg', 'image/webp'];
+        const hasValidMime = allowedTypes.includes(file.type);
+        const hasValidExt = /\.(png|jpe?g|webp)$/i.test(file.name || '');
+
+        if (!hasValidMime && !hasValidExt) {
+            logoFeedback = {
+                type: 'error',
+                message: 'Formato no válido. Selecciona una imagen PNG, JPG o WebP.',
+            };
+            return;
+        }
+
+        if (file.size > 2 * 1024 * 1024) {
+            logoFeedback = {
+                type: 'error',
+                message: 'La imagen supera el límite máximo de 2 MB.',
+            };
+            return;
+        }
+
+        logoUploading = true;
+        try {
+            const formData = new FormData();
+            formData.append('logo', file);
+
+            const res = await csrfFetch('/settings/company/logo', {
+                method: 'POST',
+                body: formData,
+            });
+            const data = await res.json().catch(() => ({}));
+
+            if (!res.ok) {
+                if (data.errors && typeof data.errors === 'object') {
+                    const firstErr = Object.values(data.errors)[0];
+                    logoFeedback = {
+                        type: 'error',
+                        message: Array.isArray(firstErr) ? firstErr[0] : String(firstErr),
+                    };
+                } else {
+                    logoFeedback = {
+                        type: 'error',
+                        message: data.message || 'No se pudo cargar el logo del emprendimiento.',
+                    };
+                }
+                return;
+            }
+
+            sender.logo_url = data.logo_url ?? null;
+            sender.logo_data_uri = data.logo_data_uri ?? null;
+            logoLoadFailed = false;
+            showLogo = true;
+
+            onSenderProfileSaved({
+                ...(resolvedSenderProfile ?? {}),
+                ...sender,
+                has_logo: data.has_logo ?? Boolean(data.logo_url),
+            });
+
+            showLogoToastMessage(data.message || 'Logo del emprendimiento actualizado correctamente.');
+
+            router.reload({
+                only: ['auth', 'tenant', 'senderProfile'],
+                preserveScroll: true,
+                preserveState: true,
+            });
+        } catch (err) {
+            logoFeedback = {
+                type: 'error',
+                message: err?.message || 'Error de conexión al subir el logo.',
+            };
+        } finally {
+            logoUploading = false;
+        }
+    }
+
     function handlePrint() {
         printShippingGuide({
             guideNumber,
             formattedDate,
             paymentMode,
-            sender,
+            sender: {
+                ...sender,
+                logo_url: currentLogoUrl,
+            },
             recipient,
             observations,
             printFormat,
+            showLogo: shouldRenderLogo,
         });
     }
 
-    function handleDownloadPng() {
-        downloadShippingGuidePng({
+    async function handleDownloadPng() {
+        await downloadShippingGuidePng({
             guideNumber,
             formattedDate,
             paymentMode,
-            sender,
+            sender: {
+                ...sender,
+                logo_url: currentLogoUrl,
+            },
             recipient,
             observations,
+            showLogo: shouldRenderLogo,
         });
     }
 
@@ -302,7 +434,7 @@
             class="bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] text-slate-900 dark:text-slate-100 rounded-3xl max-w-5xl w-full shadow-2xl flex flex-col max-h-[94vh] overflow-hidden"
         >
             <!-- HEADER DEL MODAL -->
-            <div class="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 dark:border-[#26334D] shrink-0">
+            <div class="flex items-center justify-between gap-3 px-5 sm:px-6 py-4 border-b border-slate-200 dark:border-[#26334D] shrink-0 print:hidden">
                 <div class="min-w-0">
                     <h2 id="shipping-guide-modal-title" class="text-base sm:text-lg font-bold text-slate-900 dark:text-white flex items-center gap-2">
                         <span>🏷️</span>
@@ -325,7 +457,7 @@
             <!-- CUERPO 2 COLUMNAS -->
             <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 p-5 sm:p-6 overflow-y-auto flex-1">
                 <!-- COLUMNA IZQUIERDA (5 cols): CONFIGURACIÓN RÁPIDA -->
-                <div class="lg:col-span-5 space-y-4 text-xs">
+                <div class="lg:col-span-5 space-y-4 text-xs print:hidden">
                     <!-- Selector opcional de pedido -->
                     {#if recentOrders.length > 0}
                         <div>
@@ -661,6 +793,71 @@
                         {/if}
                     </div>
 
+                    <!-- IDENTIDAD VISUAL: LOGO DEL EMPRENDIMIENTO (FUERA DE IMPRESIÓN) -->
+                    <div class="rounded-2xl border border-slate-200 dark:border-[#26334D] bg-slate-50/70 dark:bg-[#0B0F17]/60 p-3.5 space-y-2.5 print:hidden">
+                        <div class="flex items-center justify-between gap-3">
+                            <div class="min-w-0">
+                                <label for="sg-show-logo" class="block font-semibold text-slate-800 dark:text-slate-100 cursor-pointer">
+                                    Incluir logo del emprendimiento
+                                </label>
+                                <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                    {hasLogo
+                                        ? 'Se mostrará en la cabecera blanca de la guía al imprimir o descargar.'
+                                        : 'Aún no hay un logo configurado; se mostrará el nombre del taller.'}
+                                </p>
+                            </div>
+                            <input
+                                id="sg-show-logo"
+                                type="checkbox"
+                                bind:checked={showLogo}
+                                disabled={!hasLogo}
+                                class="h-4 w-4 rounded border-slate-300 dark:border-slate-600 text-[#4F46E5] focus:ring-[#4F46E5] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+                            />
+                        </div>
+
+                        {#if canEditCompanyLogo}
+                            <div class="pt-1 border-t border-slate-200/80 dark:border-[#26334D] flex flex-wrap items-center justify-between gap-2">
+                                <input
+                                    id="sg-logo-upload"
+                                    type="file"
+                                    accept="image/png,image/jpeg,image/webp"
+                                    class="sr-only"
+                                    bind:this={logoInputEl}
+                                    onchange={handleQuickLogoSelect}
+                                    disabled={logoUploading}
+                                />
+
+                                {#if !hasLogo}
+                                    <span class="text-[11px] text-slate-500 dark:text-slate-400">
+                                        PNG, JPG o WebP · Máx. 2 MB
+                                    </span>
+                                    <label
+                                        for="sg-logo-upload"
+                                        class="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-semibold text-[11px] shadow-sm transition cursor-pointer {logoUploading ? 'opacity-60 pointer-events-none' : ''}"
+                                    >
+                                        <span>{logoUploading ? 'Cargando logo...' : '📤 Cargar Logo del Emprendimiento'}</span>
+                                    </label>
+                                {:else}
+                                    <span class="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">
+                                        ✓ Logo configurado
+                                    </span>
+                                    <label
+                                        for="sg-logo-upload"
+                                        class="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] font-semibold text-[11px] transition cursor-pointer {logoUploading ? 'opacity-60 pointer-events-none' : ''}"
+                                    >
+                                        <span>{logoUploading ? 'Cargando logo...' : '🔄 Cambiar Logo'}</span>
+                                    </label>
+                                {/if}
+                            </div>
+                        {/if}
+
+                        {#if logoFeedback.message}
+                            <p class="text-[11px] font-semibold {logoFeedback.type === 'success' ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}">
+                                {logoFeedback.type === 'success' ? '✓ ' : '⚠ '}{logoFeedback.message}
+                            </p>
+                        {/if}
+                    </div>
+
                     <!-- FORMATO DE IMPRESIÓN -->
                     <div>
                         <span class="block font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
@@ -711,7 +908,7 @@
 
                 <!-- COLUMNA DERECHA (7 cols): VISTA PREVIA B&N DE ALTO CONTRASTE SIEMPRE -->
                 <div class="lg:col-span-7 flex flex-col items-center">
-                    <div class="w-full flex items-center justify-between mb-2">
+                    <div class="w-full flex items-center justify-between mb-2 print:hidden">
                         <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
                             Vista Previa de Impresión (Blanco y Negro · Alto Contraste)
                         </span>
@@ -723,17 +920,34 @@
                     <div class="w-full bg-slate-200/80 dark:bg-slate-900/90 p-3 sm:p-5 rounded-2xl border border-slate-300 dark:border-[#26334D] flex justify-center">
                         <!-- HOJA DE LA GUÍA: SIEMPRE FONDO #FFFFFF Y TINTA #000000 -->
                         <div
-                            class="w-full max-w-[460px] bg-white text-black p-4 sm:p-5 shadow-lg border border-black/20 space-y-3 select-text"
-                            style="background-color: #FFFFFF; color: #000000; font-family: Arial, Helvetica, sans-serif;"
+                            class="shipping-guide-printable w-full max-w-[460px] bg-white text-slate-900 p-4 sm:p-5 shadow-lg border border-black/20 space-y-3 select-text"
+                            style="background-color: #FFFFFF; color: #000000; font-family: Arial, Helvetica, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact;"
                         >
                             <!-- 1. CABECERA SUPERIOR -->
-                            <div class="flex items-stretch justify-between gap-3 border-b-2 border-black pb-2.5">
-                                <div
-                                    class="bg-black text-white font-extrabold uppercase tracking-wide px-3 py-2 text-xs sm:text-sm flex items-center leading-tight max-w-[58%] break-words"
-                                    style="background-color: #000000; color: #FFFFFF;"
-                                >
-                                    {headerDisplay}
-                                </div>
+                            <div class="flex items-center justify-between gap-3 border-b-2 border-black pb-2.5">
+                                {#if shouldRenderLogo}
+                                    <div class="flex items-center gap-2.5 min-w-0 max-w-[62%]">
+                                        <img
+                                            src={currentLogoUrl}
+                                            alt={tenantName}
+                                            onerror={() => (logoLoadFailed = true)}
+                                            class="{printFormat === 'thermal' ? 'max-h-10 max-w-[120px]' : 'max-h-14 max-w-[160px]'} w-auto h-auto object-contain shrink-0"
+                                        />
+                                        <div
+                                            class="bg-black text-white font-extrabold uppercase tracking-wide px-2.5 py-1.5 text-[11px] sm:text-xs flex items-center leading-tight min-w-0 break-words"
+                                            style="background-color: #000000; color: #FFFFFF;"
+                                        >
+                                            {headerDisplay}
+                                        </div>
+                                    </div>
+                                {:else}
+                                    <div
+                                        class="bg-black text-white font-extrabold uppercase tracking-wide px-3 py-2 text-xs sm:text-sm flex items-center leading-tight max-w-[58%] break-words"
+                                        style="background-color: #000000; color: #FFFFFF;"
+                                    >
+                                        {headerDisplay}
+                                    </div>
+                                {/if}
                                 <div class="text-right flex flex-col justify-center shrink-0">
                                     <div class="text-xs sm:text-sm font-black tracking-tight">
                                         GUÍA N.º: <span class="font-mono">{guideNumber || '----------'}</span>
@@ -817,4 +1031,25 @@
             </div>
         </div>
     </div>
+
+    {#if logoToast}
+        <div
+            role="status"
+            aria-live="polite"
+            class="fixed bottom-5 right-5 z-[85] max-w-sm rounded-2xl bg-emerald-600 text-white px-4 py-3 text-xs font-semibold shadow-2xl border border-emerald-400/40 flex items-center gap-2 print:hidden"
+        >
+            <span>✓</span>
+            <span>{logoToast}</span>
+        </div>
+    {/if}
 {/if}
+
+<style>
+    @media print {
+        .shipping-guide-printable,
+        .shipping-guide-printable * {
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+        }
+    }
+</style>

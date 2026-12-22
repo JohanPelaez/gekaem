@@ -248,6 +248,8 @@ Route::middleware(['auth', EnsureSingleActiveSession::class, EnsureSubscriptionA
         Route::prefix('settings')->name('settings.')->group(function (): void {
             Route::patch('/tenant', [TenantSettingsController::class, 'update'])->name('tenant.update');
             Route::put('/sender-profile', [TenantSettingsController::class, 'updateSenderProfile'])->name('sender-profile.update');
+            Route::post('/company/logo', [TenantSettingsController::class, 'uploadLogo'])->name('company.logo.upload');
+            Route::delete('/company/logo', [TenantSettingsController::class, 'deleteLogo'])->name('company.logo.delete');
             Route::patch('/', [TenantSettingsController::class, 'update'])->name('update');
             Route::post('/members', [TenantSettingsController::class, 'addMember'])->name('members.store');
             Route::put('/members/{user}', [TenantSettingsController::class, 'updateMember'])->name('members.update');

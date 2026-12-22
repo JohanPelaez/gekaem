@@ -8,6 +8,7 @@ use App\Actions\Shipping\UpdateSenderProfileAction;
 use App\Actions\Team\AddTeamMemberAction;
 use App\Models\Tenant;
 use App\Models\User;
+use App\Services\TenantLogoService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -103,6 +104,57 @@ class TenantSettingsController extends Controller
             'success' => true,
             'message' => 'Datos del remitente guardados como predeterminados del taller.',
             'senderProfile' => $updated->senderProfile(),
+        ]);
+    }
+
+    /**
+     * Upload and optimize the company/workshop logo for the active tenant.
+     */
+    public function uploadLogo(Request $request, TenantLogoService $logoService): JsonResponse
+    {
+        $user = $request->user();
+        abort_if(!$user || (!$user->isSuperAdmin() && $user->currentRole() !== 'owner'), 403);
+
+        $request->validate([
+            'logo' => ['required', 'file', 'image', 'mimes:png,jpg,jpeg,webp', 'max:2048'],
+        ], [
+            'logo.required' => 'Debes seleccionar una imagen para el logo.',
+            'logo.image' => 'El archivo seleccionado debe ser una imagen válida.',
+            'logo.mimes' => 'Formatos permitidos: PNG, JPG, JPEG o WebP.',
+            'logo.max' => 'El logo no debe superar los 2 MB.',
+        ]);
+
+        $tenant = $this->resolveTenant();
+        $updated = $logoService->uploadLogo($tenant, $request->file('logo'));
+
+        $logoUrl = $updated->logo_url;
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Logo de la empresa actualizado correctamente.',
+            'logo_url' => $logoUrl,
+            'has_logo' => !empty($updated->logo_path) && $logoUrl !== null,
+            'logo_data_uri' => $updated->logoDataUri(),
+        ]);
+    }
+
+    /**
+     * Delete the current company/workshop logo for the active tenant.
+     */
+    public function deleteLogo(Request $request, TenantLogoService $logoService): JsonResponse
+    {
+        $user = $request->user();
+        abort_if(!$user || (!$user->isSuperAdmin() && $user->currentRole() !== 'owner'), 403);
+
+        $tenant = $this->resolveTenant();
+        $logoService->deleteLogo($tenant);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Logo eliminado correctamente.',
+            'logo_url' => null,
+            'has_logo' => false,
+            'logo_data_uri' => null,
         ]);
     }
 

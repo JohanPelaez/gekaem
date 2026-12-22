@@ -157,6 +157,204 @@
     let senderProcessing = $state(false);
     let senderFeedback = $state({ type: '', message: '' });
 
+    // Estado de Identidad Visual y Logo de la Empresa
+    let selectedLogoFile = $state(null);
+    let logoPreviewUrl = $state(null);
+    let logoUploading = $state(false);
+    let logoDeleting = $state(false);
+    let logoDragActive = $state(false);
+    let showDeleteLogoModal = $state(false);
+    let logoFeedback = $state({ type: '', message: '' });
+    let logoInputEl = $state(null);
+    let localLogoUrl = $state(undefined);
+
+    let savedLogoUrl = $derived(
+        localLogoUrl !== undefined
+            ? localLogoUrl
+            : (tenant?.logo_url ?? page.props.auth?.tenant?.logo_url ?? null)
+    );
+    let displayLogoUrl = $derived(logoPreviewUrl || savedLogoUrl);
+    let tenantInitials = $derived.by(() => {
+        const raw = String(settingsForm.name || tenant?.name || page.props.auth?.tenant?.name || 'GP').trim();
+        const parts = raw.split(/\s+/).filter(Boolean);
+        if (parts.length >= 2) {
+            return (parts[0][0] + parts[1][0]).toUpperCase();
+        }
+        return raw.slice(0, 2).toUpperCase() || 'GP';
+    });
+
+    $effect(() => {
+        return () => {
+            if (logoPreviewUrl && typeof URL !== 'undefined') {
+                URL.revokeObjectURL(logoPreviewUrl);
+            }
+        };
+    });
+
+    function clearSelectedLogo() {
+        if (logoPreviewUrl && typeof URL !== 'undefined') {
+            URL.revokeObjectURL(logoPreviewUrl);
+        }
+        logoPreviewUrl = null;
+        selectedLogoFile = null;
+        if (logoInputEl) {
+            logoInputEl.value = '';
+        }
+    }
+
+    function validateAndSelectLogo(file) {
+        logoFeedback = { type: '', message: '' };
+        if (!file) return;
+
+        const allowedTypes = ['image/png', 'image/jpeg', 'image/webp'];
+        const allowedExt = /\.(png|jpe?g|webp)$/i;
+        if (!allowedTypes.includes(file.type) && !allowedExt.test(file.name)) {
+            logoFeedback = {
+                type: 'error',
+                message: 'Formato no válido. Selecciona una imagen PNG, JPG, JPEG o WebP.',
+            };
+            return;
+        }
+
+        const maxBytes = 2 * 1024 * 1024;
+        if (file.size > maxBytes) {
+            logoFeedback = {
+                type: 'error',
+                message: 'El archivo supera el tamaño máximo permitido de 2 MB.',
+            };
+            return;
+        }
+
+        if (logoPreviewUrl && typeof URL !== 'undefined') {
+            URL.revokeObjectURL(logoPreviewUrl);
+        }
+        selectedLogoFile = file;
+        logoPreviewUrl = URL.createObjectURL(file);
+    }
+
+    function handleLogoInputChange(e) {
+        const file = e.target?.files?.[0] ?? null;
+        validateAndSelectLogo(file);
+    }
+
+    function handleLogoDragOver(e) {
+        e.preventDefault();
+        logoDragActive = true;
+    }
+
+    function handleLogoDragLeave(e) {
+        e.preventDefault();
+        logoDragActive = false;
+    }
+
+    function handleLogoDrop(e) {
+        e.preventDefault();
+        logoDragActive = false;
+        const file = e.dataTransfer?.files?.[0] ?? null;
+        validateAndSelectLogo(file);
+    }
+
+    async function submitCompanyLogo() {
+        if (!selectedLogoFile || logoUploading) return;
+        logoFeedback = { type: '', message: '' };
+        logoUploading = true;
+
+        try {
+            const formData = new FormData();
+            formData.append('logo', selectedLogoFile);
+
+            const res = await csrfFetch('/settings/company/logo', {
+                method: 'POST',
+                body: formData,
+            });
+            const data = await res.json().catch(() => ({}));
+
+            if (!res.ok) {
+                if (data.errors && typeof data.errors === 'object') {
+                    const firstErr = Object.values(data.errors)[0];
+                    logoFeedback = {
+                        type: 'error',
+                        message: Array.isArray(firstErr) ? firstErr[0] : String(firstErr),
+                    };
+                } else {
+                    logoFeedback = {
+                        type: 'error',
+                        message: data.message || 'No se pudo subir el logo de la empresa.',
+                    };
+                }
+                return;
+            }
+
+            localLogoUrl = data.logo_url ?? null;
+            clearSelectedLogo();
+            logoFeedback = {
+                type: 'success',
+                message: data.message || 'Logo de la empresa actualizado correctamente.',
+            };
+
+            router.reload({
+                only: ['auth', 'tenant', 'senderProfile'],
+                preserveScroll: true,
+                onSuccess: () => {
+                    localLogoUrl = undefined;
+                },
+            });
+        } catch (err) {
+            logoFeedback = {
+                type: 'error',
+                message: err?.message || 'Error de conexión al subir el logo.',
+            };
+        } finally {
+            logoUploading = false;
+        }
+    }
+
+    async function confirmDeleteCompanyLogo() {
+        if (logoDeleting) return;
+        logoFeedback = { type: '', message: '' };
+        logoDeleting = true;
+
+        try {
+            const res = await csrfFetch('/settings/company/logo', {
+                method: 'DELETE',
+            });
+            const data = await res.json().catch(() => ({}));
+
+            if (!res.ok) {
+                logoFeedback = {
+                    type: 'error',
+                    message: data.message || 'No se pudo eliminar el logo.',
+                };
+                showDeleteLogoModal = false;
+                return;
+            }
+
+            localLogoUrl = null;
+            clearSelectedLogo();
+            showDeleteLogoModal = false;
+            logoFeedback = {
+                type: 'success',
+                message: data.message || 'Logo eliminado correctamente.',
+            };
+
+            router.reload({
+                only: ['auth', 'tenant', 'senderProfile'],
+                preserveScroll: true,
+                onSuccess: () => {
+                    localLogoUrl = undefined;
+                },
+            });
+        } catch (err) {
+            logoFeedback = {
+                type: 'error',
+                message: err?.message || 'Error de conexión al eliminar el logo.',
+            };
+            showDeleteLogoModal = false;
+        } finally {
+            logoDeleting = false;
+        }
+    }
+
     let prevTenantId = null;
     $effect(() => {
         const curTId = tenant?.id ?? null;
@@ -620,6 +818,151 @@
 
         {:else if activeTab === 'tenant' && canManageTenant}
             <!-- PESTAÑA 2: CONFIGURACIÓN DEL TALLER (SOLO DUEÑO Y ADMIN) -->
+            <!-- BLOQUE: IDENTIDAD VISUAL Y LOGO DE LA EMPRESA -->
+            <div class="bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] rounded-3xl p-6 shadow-sm space-y-5 text-slate-900 dark:text-slate-100">
+                <div class="border-b border-slate-100 dark:border-[#26334D] pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                        <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                            <span>🎨</span> Identidad Visual y Logo de la Empresa
+                        </h2>
+                        <p class="text-xs text-slate-500 dark:text-slate-400">
+                            Tu logo se reutilizará en guías de envío, documentos, comprobantes y reportes generados por gipPyme.
+                        </p>
+                    </div>
+                    {#if savedLogoUrl}
+                        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-500/30 self-start sm:self-auto">
+                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                            Logo Activo
+                        </span>
+                    {/if}
+                </div>
+
+                {#if logoFeedback.message}
+                    <div
+                        class="p-3 rounded-xl text-xs font-semibold border {logoFeedback.type === 'success'
+                            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'}"
+                    >
+                        {logoFeedback.type === 'success' ? '✓ ' : '⚠ '}{logoFeedback.message}
+                    </div>
+                {/if}
+
+                <!-- Vista Previa Dual (Fondo Claro vs Fondo Oscuro) -->
+                {#if displayLogoUrl}
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div class="rounded-2xl bg-white border border-slate-200 p-4 flex flex-col items-center justify-center gap-2.5 min-h-[132px]">
+                            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                                Vista en Documentos / PDF (Fondo Blanco)
+                            </span>
+                            <div class="h-20 w-full flex items-center justify-center">
+                                <img
+                                    src={displayLogoUrl}
+                                    alt="Vista previa de logo en fondo blanco"
+                                    class="max-h-20 max-w-full object-contain"
+                                />
+                            </div>
+                        </div>
+
+                        <div class="rounded-2xl bg-slate-900 border border-slate-700 p-4 flex flex-col items-center justify-center gap-2.5 min-h-[132px]">
+                            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                Vista en Fondo Oscuro
+                            </span>
+                            <div class="h-20 w-full flex items-center justify-center">
+                                <img
+                                    src={displayLogoUrl}
+                                    alt="Vista previa de logo en fondo oscuro"
+                                    class="max-h-20 max-w-full object-contain"
+                                />
+                            </div>
+                        </div>
+                    </div>
+                {:else}
+                    <div class="rounded-2xl bg-slate-50 dark:bg-[#0B0F17] border border-dashed border-slate-300 dark:border-[#26334D] p-5 flex flex-col sm:flex-row items-center gap-4">
+                        <div class="w-14 h-14 rounded-2xl bg-gradient-to-tr from-[#4F46E5] to-[#06B6D4] flex items-center justify-center font-extrabold text-lg text-white shadow-sm shrink-0">
+                            {tenantInitials}
+                        </div>
+                        <div class="text-center sm:text-left">
+                            <p class="text-xs font-bold text-slate-800 dark:text-slate-100">
+                                {settingsForm.name || tenant?.name || 'Tu Taller'}
+                            </p>
+                            <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                                Sin logo configurado — se usará el nombre del taller en tus documentos
+                            </p>
+                        </div>
+                    </div>
+                {/if}
+
+                <!-- Selector / Zona Drag & Drop -->
+                <div class="space-y-2 text-xs">
+                    <label for="company-logo-input" class="block font-semibold text-slate-700 dark:text-slate-300">
+                        Archivo de Logo (PNG transparente recomendado, JPG o WebP · Máx. 2 MB)
+                    </label>
+
+                    <div
+                        role="region"
+                        aria-label="Zona para arrastrar y soltar el logo"
+                        ondragover={handleLogoDragOver}
+                        ondragleave={handleLogoDragLeave}
+                        ondrop={handleLogoDrop}
+                        class="relative rounded-2xl border-2 border-dashed p-5 transition-all text-center {logoDragActive
+                            ? 'border-[#4F46E5] bg-indigo-50/70 dark:bg-[#4F46E5]/10'
+                            : 'border-slate-300 dark:border-[#26334D] bg-slate-50/70 dark:bg-[#0B0F17] hover:border-[#4F46E5]/60'}"
+                    >
+                        <input
+                            id="company-logo-input"
+                            bind:this={logoInputEl}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                            onchange={handleLogoInputChange}
+                            class="block w-full text-xs text-slate-600 dark:text-slate-300 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-[#4F46E5]/10 file:text-[#4F46E5] dark:file:bg-[#4F46E5]/20 dark:file:text-indigo-300 hover:file:bg-[#4F46E5]/20 cursor-pointer"
+                        />
+                        <p class="text-[11px] text-slate-500 dark:text-slate-400 mt-2">
+                            Haz clic para elegir una imagen o arrastra y suelta el archivo aquí. Se optimizará automáticamente hasta 600 px conservando transparencia.
+                        </p>
+
+                        {#if selectedLogoFile}
+                            <div class="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-indigo-50 dark:bg-[#4F46E5]/15 border border-indigo-200 dark:border-[#4F46E5]/30 text-indigo-800 dark:text-indigo-200 text-[11px] font-semibold">
+                                <span>📎 {selectedLogoFile.name}</span>
+                                <span class="text-slate-500 dark:text-slate-400">({Math.max(1, Math.round(selectedLogoFile.size / 1024))} KB)</span>
+                                <button
+                                    type="button"
+                                    onclick={clearSelectedLogo}
+                                    class="ml-1 text-slate-500 hover:text-rose-600 dark:hover:text-rose-400 font-bold cursor-pointer"
+                                    aria-label="Quitar archivo seleccionado"
+                                >
+                                    ×
+                                </button>
+                            </div>
+                        {/if}
+                    </div>
+                </div>
+
+                <!-- Botones de Acción -->
+                <div class="pt-3 border-t border-slate-100 dark:border-[#26334D] flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        {#if savedLogoUrl}
+                            <button
+                                type="button"
+                                onclick={() => { logoFeedback = { type: '', message: '' }; showDeleteLogoModal = true; }}
+                                disabled={logoUploading || logoDeleting}
+                                class="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 dark:bg-rose-950/30 dark:hover:bg-rose-950/50 dark:text-rose-300 border border-rose-200 dark:border-rose-500/30 font-semibold text-xs transition-all disabled:opacity-50 cursor-pointer"
+                            >
+                                Eliminar Logo
+                            </button>
+                        {/if}
+                    </div>
+
+                    <button
+                        type="button"
+                        onclick={submitCompanyLogo}
+                        disabled={!selectedLogoFile || logoUploading || logoDeleting}
+                        class="px-6 py-2.5 rounded-xl bg-[#4F46E5] hover:bg-[#4338CA] text-white font-semibold text-xs shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                    >
+                        {logoUploading ? 'Subiendo y optimizando...' : 'Guardar Logo'}
+                    </button>
+                </div>
+            </div>
+
             <div class="bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] rounded-3xl p-6 shadow-sm space-y-6 text-slate-900 dark:text-slate-100">
                 <div class="border-b border-slate-100 dark:border-[#26334D] pb-3">
                     <h2 class="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
@@ -1273,6 +1616,50 @@
                     </button>
                 </div>
             </form>
+        </div>
+    </div>
+{/if}
+
+<!-- MODAL DE CONFIRMACIÓN PARA ELIMINAR LOGO -->
+{#if showDeleteLogoModal}
+    <div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+        <div class="w-full max-w-md bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] rounded-3xl shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100">
+            <div class="p-5 border-b border-slate-100 dark:border-[#26334D] flex items-center justify-between">
+                <h3 class="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                    <span>🗑️</span> Eliminar Logo de la Empresa
+                </h3>
+                <button
+                    type="button"
+                    onclick={() => showDeleteLogoModal = false}
+                    class="text-slate-400 hover:text-slate-600 dark:hover:text-white text-lg leading-none cursor-pointer"
+                    aria-label="Cerrar modal"
+                >
+                    ×
+                </button>
+            </div>
+            <div class="p-5 space-y-4 text-xs">
+                <p class="text-slate-600 dark:text-slate-300 leading-relaxed">
+                    ¿Estás seguro de que deseas eliminar el logo actual de tu taller? A partir de ese momento tus documentos y reportes mostrarán únicamente el nombre comercial del taller hasta que cargues un nuevo logo.
+                </p>
+                <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-100 dark:border-[#26334D]">
+                    <button
+                        type="button"
+                        onclick={() => showDeleteLogoModal = false}
+                        disabled={logoDeleting}
+                        class="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-slate-200 border border-slate-200 dark:border-[#26334D] font-semibold cursor-pointer"
+                    >
+                        Cancelar
+                    </button>
+                    <button
+                        type="button"
+                        onclick={confirmDeleteCompanyLogo}
+                        disabled={logoDeleting}
+                        class="px-5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-semibold shadow-sm disabled:opacity-50 cursor-pointer"
+                    >
+                        {logoDeleting ? 'Eliminando...' : 'Sí, Eliminar Logo'}
+                    </button>
+                </div>
+            </div>
         </div>
     </div>
 {/if}
