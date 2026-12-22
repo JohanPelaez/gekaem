@@ -28,8 +28,13 @@
         ordersCountByDate = {},
     } = $props();
 
-    let authUser = $derived(page.props.auth?.user);
+    let authUser = $derived(page.props.auth?.user ?? null);
+    let isWorker = $derived(authUser?.role === 'worker');
     let hasFinancialAccess = $derived(canViewPrices(authUser));
+    let safeTotalOrders = $derived(Number(totalOrdersCount ?? 0));
+    let safePendingOrders = $derived(Number(pendingOrdersCount ?? 0));
+    let safeCompletedTasks = $derived(Number(completedTasksCount ?? 0));
+    let safeActiveCustomers = $derived(Number(activeCustomersCount ?? 0));
 
     // Modales para Crear / Editar Pedido
     let showOrderModal = $state(false);
@@ -329,16 +334,18 @@
                     </svg>
                     <span>Tablero Kanban</span>
                 </Link>
-                <button
-                    type="button"
-                    onclick={openCreateModal}
-                    class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#4F46E5] hover:bg-[#4338CA] text-white transition-all shadow-sm"
-                >
-                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
-                    </svg>
-                    <span>Nuevo Pedido</span>
-                </button>
+                {#if !isWorker}
+                    <button
+                        type="button"
+                        onclick={openCreateModal}
+                        class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-[#4F46E5] hover:bg-[#4338CA] text-white transition-all shadow-sm"
+                    >
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4" />
+                        </svg>
+                        <span>Nuevo Pedido</span>
+                    </button>
+                {/if}
             </div>
         </div>
 
@@ -359,7 +366,7 @@
                 </div>
                 <div class="mt-3">
                     <div class="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-                        {totalOrdersCount}
+                        {safeTotalOrders}
                     </div>
                 </div>
                 <div class="mt-3 flex items-center justify-between pt-2 border-t border-slate-100 dark:border-[#26334D]/60">
@@ -400,7 +407,7 @@
                 </div>
                 <div class="mt-3">
                     <div class="text-3xl font-bold tracking-tight text-slate-900 dark:text-white truncate">
-                        {hasFinancialAccess ? formatCurrency(totalRevenue) : completedTasksCount}
+                        {hasFinancialAccess ? formatCurrency(totalRevenue) : safeCompletedTasks}
                     </div>
                 </div>
                 <div class="mt-3 flex items-center justify-between pt-2 border-t border-slate-100 dark:border-[#26334D]/60">
@@ -435,20 +442,20 @@
                 </div>
                 <div class="mt-3">
                     <div class="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-                        {pendingOrdersCount}
+                        {safePendingOrders}
                     </div>
                 </div>
                 <div class="mt-4 pt-2 border-t border-slate-100 dark:border-[#26334D]/60">
                     <div class="flex items-center justify-between text-xs text-[#64748B] dark:text-slate-400 mb-1.5">
                         <span>Por despachar</span>
-                        <span class="font-medium">{pendingOrdersCount} activos</span>
+                        <span class="font-medium">{safePendingOrders} activos</span>
                     </div>
                     <!-- Barra horizontal con indicador circular al inicio -->
                     <div class="w-full h-2 bg-slate-200 dark:bg-slate-700/80 rounded-full relative flex items-center">
                         <div class="absolute -left-0.5 w-3 h-3 bg-[#4F46E5] rounded-full ring-2 ring-white dark:ring-[#151D2C] shadow-sm"></div>
                         <div
                             class="h-2 bg-[#4F46E5]/40 rounded-full transition-all"
-                            style="width: {totalOrdersCount > 0 ? Math.min(100, Math.max(10, Math.round((pendingOrdersCount / totalOrdersCount) * 100))) : 0}%"
+                            style="width: {safeTotalOrders > 0 ? Math.min(100, Math.max(10, Math.round((safePendingOrders / safeTotalOrders) * 100))) : 0}%"
                         ></div>
                     </div>
                 </div>
@@ -468,7 +475,7 @@
                 </div>
                 <div class="mt-3">
                     <div class="text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-                        {activeCustomersCount}
+                        {safeActiveCustomers}
                     </div>
                 </div>
                 <div class="mt-4 pt-2 border-t border-slate-100 dark:border-[#26334D]/60">
@@ -645,7 +652,20 @@
                                         <svg class="w-8 h-8 text-slate-300 dark:text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
                                         </svg>
-                                        <span>No se encontraron pedidos con los filtros aplicados.</span>
+                                        {#if (recentOrders || []).length === 0}
+                                            <span class="font-medium text-slate-500 dark:text-slate-400">Este taller aún no tiene pedidos registrados.</span>
+                                            {#if !isWorker}
+                                                <button
+                                                    type="button"
+                                                    onclick={openCreateModal}
+                                                    class="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold bg-[#4F46E5] hover:bg-[#4338CA] text-white transition-colors"
+                                                >
+                                                    <span>+ Crear primer pedido</span>
+                                                </button>
+                                            {/if}
+                                        {:else}
+                                            <span>No se encontraron pedidos con los filtros aplicados.</span>
+                                        {/if}
                                     </div>
                                 </td>
                             </tr>
@@ -793,26 +813,28 @@
                                                 class="fixed z-[9999] w-52 rounded-xl bg-white dark:bg-[#151D2C] border border-slate-200 dark:border-[#26334D] shadow-xl py-1.5 text-left divide-y divide-slate-100 dark:divide-[#26334D]"
                                                 style="right: {menuCoords.right}px; {menuCoords.openUpwards ? `bottom: ${window.innerHeight - menuCoords.rectTop + 6}px;` : `top: ${menuCoords.top}px;`}"
                                             >
-                                                <div class="py-0.5">
-                                                    <button
-                                                        type="button"
-                                                        onclick={() => { openActionMenuOrderId = null; openEditModal(order); }}
-                                                        class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
-                                                    >
-                                                        <span>✏️</span>
-                                                        <span>Editar Pedido</span>
-                                                    </button>
-                                                    {#if hasFinancialAccess && authUser?.role !== 'worker'}
+                                                {#if !isWorker}
+                                                    <div class="py-0.5">
                                                         <button
                                                             type="button"
-                                                            onclick={() => openPurchaseOrderForOrder(order)}
-                                                            class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                                                            onclick={() => { openActionMenuOrderId = null; openEditModal(order); }}
+                                                            class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
                                                         >
-                                                            <span>📄</span>
-                                                            <span>Orden de Pedido (PDF)</span>
+                                                            <span>✏️</span>
+                                                            <span>Editar Pedido</span>
                                                         </button>
-                                                    {/if}
-                                                </div>
+                                                        {#if hasFinancialAccess}
+                                                            <button
+                                                                type="button"
+                                                                onclick={() => openPurchaseOrderForOrder(order)}
+                                                                class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                                                            >
+                                                                <span>📄</span>
+                                                                <span>Orden de Pedido (PDF)</span>
+                                                            </button>
+                                                        {/if}
+                                                    </div>
+                                                {/if}
                                                 <div class="py-0.5">
                                                     <button
                                                         type="button"
@@ -822,14 +844,16 @@
                                                         <span>📋</span>
                                                         <span>Ver en Tablero Kanban</span>
                                                     </button>
-                                                    <button
-                                                        type="button"
-                                                        onclick={() => { openActionMenuOrderId = null; router.visit(`/orders?search=${order.order_number}`); }}
-                                                        class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
-                                                    >
-                                                        <span>🔍</span>
-                                                        <span>Detalle en Pedidos</span>
-                                                    </button>
+                                                    {#if !isWorker}
+                                                        <button
+                                                            type="button"
+                                                            onclick={() => { openActionMenuOrderId = null; router.visit(`/orders?search=${order.order_number}`); }}
+                                                            class="w-full flex items-center gap-2 px-3 py-1.5 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors"
+                                                        >
+                                                            <span>🔍</span>
+                                                            <span>Detalle en Pedidos</span>
+                                                        </button>
+                                                    {/if}
                                                 </div>
                                             </div>
                                         {/if}

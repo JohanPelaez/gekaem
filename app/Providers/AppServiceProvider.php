@@ -29,14 +29,24 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         Event::listen(Login::class, function (Login $event): void {
+            $req = request();
+            if ($req->attributes->get('skip_login_audit')) {
+                return;
+            }
+
             $user = $event->user instanceof User ? $event->user : null;
+            $metadata = ['guard' => $event->guard];
+
+            if ($req->hasSession() && $req->session()->has('impersonator_id')) {
+                $metadata['impersonated_by'] = $req->session()->get('impersonator_id');
+            }
 
             app(AuthLogService::class)->record(
                 'login',
                 $user,
                 $user?->email,
-                request(),
-                ['guard' => $event->guard]
+                $req,
+                $metadata
             );
         });
 

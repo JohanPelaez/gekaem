@@ -26,50 +26,56 @@ class GetDashboardStatsAction
     {
         $tenantId = $tenant->id;
 
-        $totalOrdersCount = Order::where('tenant_id', $tenantId)->count();
-        $totalRevenue = (float) Order::where('tenant_id', $tenantId)->sum('total_amount');
-        $completedTasksCount = ProductionTask::where('tenant_id', $tenantId)
-            ->whereHas('order')
+        $totalOrdersCount = Order::withoutGlobalScope('tenant')->where('tenant_id', $tenantId)->count();
+        $totalRevenue = (float) Order::withoutGlobalScope('tenant')->where('tenant_id', $tenantId)->sum('total_amount');
+        $completedTasksCount = ProductionTask::withoutGlobalScope('tenant')
+            ->where('tenant_id', $tenantId)
+            ->whereHas('order', fn ($q) => $q->withoutGlobalScope('tenant')->where('tenant_id', $tenantId))
             ->whereHas('currentStage', fn ($q) => $q->where('stage_category', 'done'))
             ->count();
-        $pendingOrdersCount = Order::where('tenant_id', $tenantId)
+        $pendingOrdersCount = Order::withoutGlobalScope('tenant')
+            ->where('tenant_id', $tenantId)
             ->whereIn('derived_status', ['pending', 'in_progress', 'blocked'])
             ->count();
-        $activeCustomersCount = Customer::where('tenant_id', $tenantId)->count();
+        $activeCustomersCount = Customer::withoutGlobalScope('tenant')->where('tenant_id', $tenantId)->count();
 
-        $recentOrders = Order::where('tenant_id', $tenantId)
+        $recentOrders = Order::withoutGlobalScope('tenant')
+            ->where('tenant_id', $tenantId)
             ->with([
-                'customer:id,name,phone,email,document_number,tax_id',
-                'productionTasks.productVariant.product',
+                'customer' => fn ($q) => $q->withoutGlobalScope('tenant')->select('id', 'name', 'phone', 'email', 'document_number', 'tax_id'),
+                'productionTasks' => fn ($q) => $q->withoutGlobalScope('tenant'),
+                'productionTasks.productVariant.product' => fn ($q) => $q->withoutGlobalScope('tenant'),
                 'productionTasks.currentStage',
-                'orderStatus',
+                'orderStatus' => fn ($q) => $q->withoutGlobalScope('tenant'),
                 'payments.creator',
                 'paymentSchedules',
             ])
             ->withCount([
-                'tasks',
-                'tasks as completed_tasks_count' => fn ($q) => $q->whereHas('currentStage', fn ($s) => $s->where('stage_category', 'done')),
+                'tasks' => fn ($q) => $q->withoutGlobalScope('tenant'),
+                'tasks as completed_tasks_count' => fn ($q) => $q->withoutGlobalScope('tenant')->whereHas('currentStage', fn ($s) => $s->where('stage_category', 'done')),
             ])
             ->orderByDesc('id')
             ->limit(50)
             ->get();
 
-        $allScheduledOrders = Order::where('tenant_id', $tenantId)
+        $allScheduledOrders = Order::withoutGlobalScope('tenant')
+            ->where('tenant_id', $tenantId)
             ->where(function ($q): void {
                 $q->whereNotNull('committed_delivery_at')
                     ->orWhereNotNull('predicted_delivery_at');
             })
             ->where('derived_status', '!=', 'delivered')
             ->with([
-                'customer:id,name',
-                'productionTasks:id,order_id,quantity,item_name_snapshot,current_stage_id',
+                'customer' => fn ($q) => $q->withoutGlobalScope('tenant')->select('id', 'name'),
+                'productionTasks' => fn ($q) => $q->withoutGlobalScope('tenant')->select('id', 'order_id', 'quantity', 'item_name_snapshot', 'current_stage_id'),
                 'productionTasks.currentStage:id,name,color,stage_category',
             ])
             ->select('id', 'order_number', 'customer_id', 'committed_delivery_at', 'predicted_delivery_at', 'derived_status', 'shipping_type')
             ->orderByRaw('COALESCE(committed_delivery_at, predicted_delivery_at) ASC')
             ->get();
 
-        $ordersCountByDate = Order::where('tenant_id', $tenantId)
+        $ordersCountByDate = Order::withoutGlobalScope('tenant')
+            ->where('tenant_id', $tenantId)
             ->where(function ($q): void {
                 $q->whereNotNull('committed_delivery_at')
                     ->orWhereNotNull('predicted_delivery_at');
@@ -80,6 +86,12 @@ class GetDashboardStatsAction
             ->pluck('aggregate_count', 'date_key')
             ->all();
 
+        $orthogonalAttributes = OrthogonalAttribute::withoutGlobalScope('tenant')
+            ->where('tenant_id', $tenantId)
+            ->with('options')
+            ->orderBy('name')
+            ->get();
+
         return [
             'totalOrdersCount' => $totalOrdersCount,
             'totalRevenue' => $totalRevenue,
@@ -87,19 +99,49 @@ class GetDashboardStatsAction
             'pendingOrdersCount' => $pendingOrdersCount,
             'activeCustomersCount' => $activeCustomersCount,
             'recentOrders' => $recentOrders,
-            'customers' => Customer::where('tenant_id', $tenantId)->orderBy('name')->get(['id', 'name', 'phone', 'document_number', 'tax_id']),
-            'products' => Product::where('tenant_id', $tenantId)->where('is_active', true)->with(['variants', 'workflow', 'materialRequirements.rawMaterial'])->get(),
-            'workflows' => Workflow::where('tenant_id', $tenantId)->with('stages')->orderBy('name')->get(),
-            'productTypes' => ProductType::where('tenant_id', $tenantId)->orderBy('name')->get(['id', 'name']),
-            'rawMaterials' => RawMaterial::where('tenant_id', $tenantId)->orderBy('name')->get(['id', 'name', 'unit_of_measure', 'current_stock', 'reserved_stock']),
-            'orthogonalAttributes' => OrthogonalAttribute::where('tenant_id', $tenantId)->with('options')->orderBy('name')->get(),
-            'attributes' => OrthogonalAttribute::where('tenant_id', $tenantId)->with('options')->orderBy('name')->get(),
+            'customers' => Customer::withoutGlobalScope('tenant')->where('tenant_id', $tenantId)->orderBy('name')->get(['id', 'name', 'phone', 'document_number', 'tax_id']),
+            'products' => Product::withoutGlobalScope('tenant')->where('tenant_id', $tenantId)->where('is_active', true)->with(['variants', 'workflow' => fn ($q) => $q->withoutGlobalScope('tenant'), 'materialRequirements.rawMaterial' => fn ($q) => $q->withoutGlobalScope('tenant')])->get(),
+            'workflows' => Workflow::withoutGlobalScope('tenant')->where('tenant_id', $tenantId)->with('stages')->orderBy('name')->get(),
+            'productTypes' => ProductType::withoutGlobalScope('tenant')->where('tenant_id', $tenantId)->orderBy('name')->get(['id', 'name']),
+            'rawMaterials' => RawMaterial::withoutGlobalScope('tenant')->where('tenant_id', $tenantId)->orderBy('name')->get(['id', 'name', 'unit_of_measure', 'current_stock', 'reserved_stock']),
+            'orthogonalAttributes' => $orthogonalAttributes,
+            'attributes' => $orthogonalAttributes,
             'unitsOfMeasure' => UnitOfMeasure::orderBy('name')->get(['id', 'name', 'abbreviation']),
-            'wipQueueMinutes' => (int) ProductionTask::where('tenant_id', $tenantId)->whereHas('order')->whereHas('currentStage', fn ($q) => $q->whereIn('stage_category', ['pending', 'in_progress']))->sum('estimated_minutes'),
+            'wipQueueMinutes' => (int) ProductionTask::withoutGlobalScope('tenant')->where('tenant_id', $tenantId)->whereHas('order', fn ($q) => $q->withoutGlobalScope('tenant')->where('tenant_id', $tenantId))->whereHas('currentStage', fn ($q) => $q->whereIn('stage_category', ['pending', 'in_progress']))->sum('estimated_minutes'),
             'dailyProductiveMinutes' => $tenant->daily_productive_minutes ?? 480,
             'defaultBufferPercent' => $tenant->default_buffer_percent ?? 20,
             'allScheduledOrders' => $allScheduledOrders,
-            'ordersCountByDate' => $ordersCountByDate,
+            'ordersCountByDate' => $ordersCountByDate !== [] ? $ordersCountByDate : (object) [],
+        ];
+    }
+
+    /**
+     * Return a safe empty dashboard structure when no tenant is available.
+     *
+     * @return array<string, mixed>
+     */
+    public function emptyPayload(): array
+    {
+        return [
+            'totalOrdersCount' => 0,
+            'totalRevenue' => 0.0,
+            'completedTasksCount' => 0,
+            'pendingOrdersCount' => 0,
+            'activeCustomersCount' => 0,
+            'recentOrders' => [],
+            'customers' => [],
+            'products' => [],
+            'workflows' => [],
+            'productTypes' => [],
+            'rawMaterials' => [],
+            'orthogonalAttributes' => [],
+            'attributes' => [],
+            'unitsOfMeasure' => [],
+            'wipQueueMinutes' => 0,
+            'dailyProductiveMinutes' => 480,
+            'defaultBufferPercent' => 20,
+            'allScheduledOrders' => [],
+            'ordersCountByDate' => (object) [],
         ];
     }
 }

@@ -21,6 +21,10 @@ class EnsureSingleActiveSession
      */
     public function handle(Request $request, Closure $next): Response
     {
+        if ($request->hasSession() && $request->session()->has('impersonator_id')) {
+            return $next($request);
+        }
+
         if (Auth::check()) {
             /** @var User $user */
             $user = $request->user();

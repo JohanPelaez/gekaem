@@ -9,11 +9,13 @@ use App\Models\Tenant;
 use App\Models\User;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 class AdminManagementController extends Controller
 {
@@ -109,7 +111,7 @@ class AdminManagementController extends Controller
     /**
      * Switch active tenant for the SuperAdmin.
      */
-    public function switchTenant(Request $request, Tenant $tenant): RedirectResponse
+    public function switchTenant(Request $request, Tenant $tenant): RedirectResponse|SymfonyResponse
     {
         abort_unless(auth()->user()?->isSuperAdmin(), 403);
 
@@ -117,11 +119,93 @@ class AdminManagementController extends Controller
         $user = auth()->user();
         $user->update(['current_tenant_id' => $tenant->id]);
         $request->session()->put('tenant_id', $tenant->id);
+        $request->session()->put('active_tenant_id', $tenant->id);
 
-        return redirect()->route('kanban.index')->with(
-            'success',
-            "Administrando ahora el taller: {$tenant->name}"
-        );
+        $request->session()->flash('success', "Administrando ahora el taller: {$tenant->name}");
+
+        if ($request->header('X-Inertia')) {
+            return Inertia::location(route('dashboard'));
+        }
+
+        return redirect()->route('dashboard');
+    }
+
+    /**
+     * Impersonate a non-SuperAdmin user from the SuperAdmin panel.
+     */
+    public function impersonate(Request $request, User $user): RedirectResponse|SymfonyResponse
+    {
+        /** @var User|null $admin */
+        $admin = $request->user();
+        abort_unless($admin !== null && $admin->isSuperAdmin(), 403);
+
+        if ($user->isSuperAdmin()) {
+            return redirect()->back()->with('error', 'No es posible iniciar sesión como otro SuperAdmin.');
+        }
+
+        $request->session()->put('impersonator_id', $admin->id);
+        $request->session()->put('impersonator_session_token', $request->session()->get('active_session_token'));
+
+        // Autenticar sin llamar a startSingleSession() para no expulsar al cliente real
+        Auth::guard('web')->login($user);
+
+        // Sincronizar explícitamente el contexto multi-tenant del usuario destino
+        $targetTenant = $user->currentTenant();
+        if ($targetTenant !== null) {
+            if ($user->current_tenant_id !== $targetTenant->id) {
+                $user->updateQuietly(['current_tenant_id' => $targetTenant->id]);
+            }
+            $request->session()->put('tenant_id', $targetTenant->id);
+            $request->session()->put('active_tenant_id', $targetTenant->id);
+        } else {
+            $request->session()->forget(['tenant_id', 'active_tenant_id']);
+        }
+
+        if ($request->header('X-Inertia')) {
+            return Inertia::location(route('dashboard'));
+        }
+
+        return redirect()->route('dashboard');
+    }
+
+    /**
+     * Stop impersonating and restore the original SuperAdmin session.
+     */
+    public function stopImpersonating(Request $request): RedirectResponse|SymfonyResponse
+    {
+        $impersonatorId = $request->session()->get('impersonator_id');
+        $impersonatorSessionToken = $request->session()->get('impersonator_session_token');
+
+        /** @var User|null $admin */
+        $admin = is_numeric($impersonatorId) ? User::find((int) $impersonatorId) : null;
+        abort_unless($admin !== null && $admin->isSuperAdmin(), 403);
+
+        $request->attributes->set('skip_login_audit', true);
+        $request->session()->forget([
+            'impersonator_id',
+            'impersonator_session_token',
+            'active_tenant_id',
+            'tenant_id',
+        ]);
+
+        Auth::guard('web')->login($admin);
+
+        if (is_string($impersonatorSessionToken) && $impersonatorSessionToken !== '') {
+            $request->session()->put('active_session_token', $impersonatorSessionToken);
+        } else {
+            $admin->startSingleSession($request, false);
+        }
+
+        $adminTenant = $admin->currentTenant();
+        if ($adminTenant !== null) {
+            $request->session()->put('tenant_id', $adminTenant->id);
+        }
+
+        if ($request->header('X-Inertia')) {
+            return Inertia::location(route('admin.index'));
+        }
+
+        return redirect()->route('admin.index');
     }
 
     /**

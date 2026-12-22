@@ -11,6 +11,7 @@
     let wompiTestInitialTxId = $state(null);
     let processing = $state(false);
     let switchingId = $state(null);
+    let impersonatingUserId = $state(null);
 
     $effect(() => {
         if (typeof window === 'undefined') return;
@@ -95,6 +96,14 @@
         switchingId = tenant.id;
         router.post(`/admin/switch-tenant/${tenant.id}`, {}, {
             onFinish: () => { switchingId = null; },
+        });
+    }
+
+    function impersonateUser(user) {
+        if (!user?.id || user.is_super_admin) return;
+        impersonatingUserId = user.id;
+        router.post(`/admin/impersonate/${user.id}`, {}, {
+            onFinish: () => { impersonatingUserId = null; },
         });
     }
 
@@ -317,6 +326,7 @@
                             <th class="p-4">Correo Electrónico</th>
                             <th class="p-4 text-center">Tipo de Acceso</th>
                             <th class="p-4">Talleres Asignados</th>
+                            <th class="p-4 text-right">Soporte</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100 dark:divide-[#26334D]/60 text-slate-700 dark:text-slate-300">
@@ -351,6 +361,22 @@
                                             </span>
                                         {/each}
                                     </div>
+                                </td>
+                                <td class="p-4 text-right">
+                                    {#if !u.is_super_admin}
+                                        <button
+                                            type="button"
+                                            onclick={() => impersonateUser(u)}
+                                            disabled={impersonatingUserId === u.id}
+                                            class="px-2.5 py-1.5 rounded-xl bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-semibold text-xs shadow-xs transition-all disabled:opacity-50 inline-flex items-center gap-1"
+                                            title="Iniciar sesión en modo soporte como {u.name}"
+                                        >
+                                            <span>👁️</span>
+                                            <span>{impersonatingUserId === u.id ? 'Ingresando...' : 'Iniciar como'}</span>
+                                        </button>
+                                    {:else}
+                                        <span class="text-[11px] text-slate-400">—</span>
+                                    {/if}
                                 </td>
                             </tr>
                         {/each}

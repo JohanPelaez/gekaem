@@ -266,10 +266,14 @@ Route::middleware(['auth', EnsureSingleActiveSession::class, EnsureSubscriptionA
         Route::post('/users', [AdminManagementController::class, 'storeUser'])->name('users.store');
         Route::post('/switch-tenant/{tenant}', [AdminManagementController::class, 'switchTenant'])->name('switch-tenant');
         Route::post('/tenants/{tenant}/extend-trial', [AdminManagementController::class, 'extendTrial'])->name('tenants.extend-trial');
+        Route::post('/impersonate/{user}', [AdminManagementController::class, 'impersonate'])->name('impersonate');
+        Route::post('/stop-impersonating', [AdminManagementController::class, 'stopImpersonating'])->name('stop-impersonating');
     });
 
-    // Alias para ruta de super admin
+    // Alias para rutas de super admin
     Route::post('/super-admin/tenants/{tenant}/extend-trial', [AdminManagementController::class, 'extendTrial']);
+    Route::post('/super-admin/impersonate/{user}', [AdminManagementController::class, 'impersonate'])->name('super-admin.impersonate');
+    Route::post('/super-admin/stop-impersonating', [AdminManagementController::class, 'stopImpersonating'])->name('super-admin.stop-impersonating');
 
     // Panel de Movimientos y Auditoría SuperAdmin
     Route::prefix('super-admin/audit')->name('super-admin.audit.')->group(function (): void {

@@ -43,8 +43,9 @@ class HandleInertiaRequests extends Middleware
     public function share(Request $request): array
     {
         /** @var User|null $user */
-        $user = auth()->user();
+        $user = $request->user();
         $tenant = $user?->currentTenant();
+        $isImpersonating = $request->hasSession() && $request->session()->has('impersonator_id');
 
         if ($tenant !== null && $request->hasSession()) {
             if ($request->session()->get('tenant_id') !== $tenant->id) {
@@ -57,21 +58,33 @@ class HandleInertiaRequests extends Middleware
         $pendingMaterialRequestsCount = 0;
 
         if ($tenant !== null) {
-            $activeOrdersCount = Order::activeOnBoard()->where('derived_status', '!=', 'delivered')->count();
-            $materialAlertsCount = RawMaterial::whereColumn('current_stock', '<=', 'min_stock_alert')->count();
-            $pendingMaterialRequestsCount = MaterialRequest::where('status', 'pending')->count();
+            $activeOrdersCount = Order::withoutGlobalScope('tenant')
+                ->where('tenant_id', $tenant->id)
+                ->activeOnBoard()
+                ->where('derived_status', '!=', 'delivered')
+                ->count();
+            $materialAlertsCount = RawMaterial::withoutGlobalScope('tenant')
+                ->where('tenant_id', $tenant->id)
+                ->whereColumn('current_stock', '<=', 'min_stock_alert')
+                ->count();
+            $pendingMaterialRequestsCount = MaterialRequest::withoutGlobalScope('tenant')
+                ->where('tenant_id', $tenant->id)
+                ->where('status', 'pending')
+                ->count();
         }
 
         return [
             ...parent::share($request),
+            'impersonating' => $isImpersonating,
             'auth' => [
+                'impersonating' => $isImpersonating,
                 'user' => $user ? [
                     'id' => $user->id,
                     'name' => $user->name,
                     'email' => $user->email,
                     'is_super_admin' => $user->isSuperAdmin(),
                     'role' => $user->currentRole(),
-                    'current_tenant_id' => $user->current_tenant_id,
+                    'current_tenant_id' => $tenant?->id ?? $user->current_tenant_id,
                 ] : null,
                 'tenant' => $tenant ? [
                     'id' => $tenant->id,

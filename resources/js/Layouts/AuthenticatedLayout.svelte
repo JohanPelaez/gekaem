@@ -29,6 +29,13 @@
     let flash = $derived(page.props.flash);
     let counts = $derived(page.props.counts);
     let currentUrl = $derived(page.url);
+    let impersonating = $derived(Boolean(page.props.impersonating || page.props.auth?.impersonating));
+    let stoppingImpersonation = $state(false);
+    let impersonatedRoleLabel = $derived(
+        auth?.user?.role === 'owner'
+            ? 'Dueño'
+            : (auth?.user?.role === 'worker' ? 'Operario' : (auth?.user?.role ?? 'Usuario'))
+    );
 
     // Escuchar cada respuesta exitosa de Inertia para detectar incluso mensajes flash consecutivos idénticos
     $effect(() => {
@@ -84,7 +91,7 @@
 
     // Verificación pasiva ligera de sesión única activa (focus, visibilitychange e intervalo de 45s)
     $effect(() => {
-        if (typeof window === 'undefined' || !auth?.user?.id) return;
+        if (typeof window === 'undefined' || !auth?.user?.id || impersonating) return;
 
         let lastCheckedAt = 0;
         let inFlight = false;
@@ -359,6 +366,14 @@
     function switchTenant(tenantId) {
         if (!tenantId) return;
         router.post(`/admin/switch-tenant/${tenantId}`);
+    }
+
+    function stopImpersonating() {
+        if (stoppingImpersonation) return;
+        router.post('/admin/stop-impersonating', {}, {
+            onStart: () => { stoppingImpersonation = true; },
+            onFinish: () => { stoppingImpersonation = false; },
+        });
     }
 
     function logout() {
@@ -651,7 +666,24 @@
     <!-- ÁREA PRINCIPAL DERECHA (HEADER FIXED + MAIN SCROLLABLE SIN MAX-WIDTH) -->
     <!-- ========================================================================= -->
     <div class="flex-1 flex flex-col min-w-0 h-screen overflow-hidden">
-        
+        {#if impersonating}
+            <div class="shrink-0 px-4 md:px-5 py-1.5 bg-amber-50 dark:bg-indigo-950/90 border-b border-amber-300/80 dark:border-indigo-500/40 text-amber-950 dark:text-indigo-100 flex flex-wrap items-center justify-between gap-2 text-xs z-30">
+                <div class="flex items-center gap-2 min-w-0">
+                    <span class="font-semibold truncate">
+                        👁️ Modo Soporte: navegando como <strong>{auth?.user?.name ?? 'Usuario'}</strong> ({impersonatedRoleLabel}) · Taller: <strong>{auth?.tenant?.name ?? 'Sin taller'}</strong>
+                    </span>
+                </div>
+                <button
+                    type="button"
+                    onclick={stopImpersonating}
+                    disabled={stoppingImpersonation}
+                    class="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-600 dark:bg-indigo-600 dark:hover:bg-indigo-500 text-white shadow-xs transition-colors disabled:opacity-50"
+                >
+                    <span>{stoppingImpersonation ? 'Volviendo...' : '↩️ Volver a Super Admin'}</span>
+                </button>
+            </div>
+        {/if}
+
         <!-- HEADER / TOPBAR SUPERIOR (FIXED shrink-0) -->
         <header class="shrink-0 h-16 px-4 md:px-5 bg-white/80 dark:bg-[#151D2C]/80 backdrop-blur-md border-b border-slate-200 dark:border-[#26334D] flex items-center justify-between gap-4 z-20 shadow-xs">
             

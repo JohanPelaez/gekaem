@@ -31,16 +31,20 @@ class EnsureSubscriptionActive
             return $next($request);
         }
 
-        // Rutas excluidas de bloqueo (Facturación, Wompi, cierre de sesión y verificación de sesión)
+        // Rutas excluidas de bloqueo (Facturación, Wompi, cierre de sesión, verificación de sesión y salida de impersonación)
         if (
             $request->routeIs('settings.billing*') ||
             $request->routeIs('billing.*') ||
             $request->routeIs('logout') ||
             $request->routeIs('session.verify') ||
+            $request->routeIs('admin.stop-impersonating') ||
+            $request->routeIs('super-admin.stop-impersonating') ||
             $request->is('settings/billing*') ||
             $request->is('billing/*') ||
             $request->is('logout') ||
-            $request->is('session/verify')
+            $request->is('session/verify') ||
+            $request->is('admin/stop-impersonating') ||
+            $request->is('super-admin/stop-impersonating')
         ) {
             return $next($request);
         }
