@@ -1105,7 +1105,7 @@
                                                                 <input
                                                                     id="pf-opt-adj-{attr.id}-{optDef.id}"
                                                                     type="number"
-                                                                    step="500"
+                                                                    step="1"
                                                                     value={enabledOpt.price_adjustment ?? 0}
                                                                     oninput={(e) => updateOptionPriceAdjustment(attr.id, optDef.id, e.target.value)}
                                                                     class="w-full bg-slate-50 dark:bg-[#0B0F17] border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:border-[#4F46E5]"

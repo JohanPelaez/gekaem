@@ -14,8 +14,10 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class TenantSettingsController extends Controller
 {
@@ -108,6 +110,25 @@ class TenantSettingsController extends Controller
     }
 
     /**
+     * Serve the tenant's public logo directly from storage (avoids /storage 403 in production).
+     */
+    public function showLogo(Tenant $tenant): StreamedResponse
+    {
+        $disk = Storage::disk('public');
+
+        if (empty($tenant->logo_path) || !$disk->exists($tenant->logo_path)) {
+            abort(404);
+        }
+
+        $mimeType = $disk->mimeType($tenant->logo_path) ?: 'image/png';
+
+        return $disk->response($tenant->logo_path, null, [
+            'Content-Type' => $mimeType,
+            'Cache-Control' => 'public, max-age=31536000, immutable',
+        ]);
+    }
+
+    /**
      * Upload and optimize the company/workshop logo for the active tenant.
      */
     public function uploadLogo(Request $request, TenantLogoService $logoService): JsonResponse
@@ -126,15 +147,16 @@ class TenantSettingsController extends Controller
 
         $tenant = $this->resolveTenant();
         $updated = $logoService->uploadLogo($tenant, $request->file('logo'));
+        $freshTenant = $updated->fresh() ?? $updated;
 
-        $logoUrl = $updated->logo_url;
+        $logoUrl = $freshTenant->logo_url;
 
         return response()->json([
             'success' => true,
             'message' => 'Logo de la empresa actualizado correctamente.',
             'logo_url' => $logoUrl,
-            'has_logo' => !empty($updated->logo_path) && $logoUrl !== null,
-            'logo_data_uri' => $updated->logoDataUri(),
+            'has_logo' => !empty($freshTenant->logo_path) && $logoUrl !== null,
+            'logo_data_uri' => $freshTenant->logoDataUri(),
         ]);
     }
 

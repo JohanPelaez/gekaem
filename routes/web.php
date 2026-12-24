@@ -60,6 +60,10 @@ Route::get('/', fn () => Inertia::render('Welcome', [
     'plansCatalog' => config('plans'),
 ]))->name('home');
 
+// Logo público de talleres (servido por Laravel para evitar 403 en /storage en Hostinger)
+Route::get('/media/tenants/{tenant}/logo', [TenantSettingsController::class, 'showLogo'])
+    ->name('tenants.logo.show');
+
 // Términos de aceptación legales de Wompi (público para /register)
 Route::get('/wompi/acceptance', [BillingController::class, 'publicWompiAcceptance'])
     ->middleware('throttle:30,1')

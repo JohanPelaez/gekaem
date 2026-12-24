@@ -100,7 +100,9 @@ class Tenant extends Model
             return null;
         }
 
-        return Storage::disk('public')->url($this->logo_path) . '?v=' . ($this->logo_updated_at?->timestamp ?? time());
+        $version = $this->logo_updated_at?->timestamp ?? time();
+
+        return route('tenants.logo.show', ['tenant' => $this->id, 'v' => $version], false);
     }
 
     /**

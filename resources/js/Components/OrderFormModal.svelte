@@ -161,13 +161,15 @@
     }
 
     function handleBuilderPriceInput(rawVal) {
-        builderUnitPrice = rawVal === '' ? 0 : Math.max(0, Number(rawVal) || 0);
+        builderUnitPrice = rawVal;
         builderIsManualPrice = true;
+        builderError = '';
     }
 
     function restoreSuggestedPrice() {
         builderUnitPrice = builderSuggestedPrice;
         builderIsManualPrice = false;
+        builderError = '';
     }
 
     function addOrUpdateBuilderItem() {
@@ -198,13 +200,37 @@
             }
         }
 
+        const parsedQty = builderQuantity === '' || builderQuantity === null || builderQuantity === undefined
+            ? NaN
+            : Number(builderQuantity);
+        if (isNaN(parsedQty) || parsedQty < 1) {
+            builderError = 'La cantidad debe ser un número entero mayor o igual a 1.';
+            return;
+        }
+
+        const parsedPrice = builderUnitPrice === '' || builderUnitPrice === null || builderUnitPrice === undefined
+            ? NaN
+            : Number(builderUnitPrice);
+        if (hasFinancialAccess && (isNaN(parsedPrice) || parsedPrice < 0)) {
+            builderError = 'El precio unitario debe ser un valor mayor o igual a 0.';
+            return;
+        }
+
+        const parsedDiscount = builderDiscount === '' || builderDiscount === null || builderDiscount === undefined
+            ? 0
+            : Number(builderDiscount);
+        if (hasFinancialAccess && (isNaN(parsedDiscount) || parsedDiscount < 0 || parsedDiscount > 100)) {
+            builderError = 'El descuento debe estar entre 0% y 100%.';
+            return;
+        }
+
         const variantSummary = chosenAttributes.length > 0
             ? chosenAttributes.map((a) => `${a.attribute_name}: ${a.option_value}`).join(' · ')
             : null;
 
-        const qty = Math.max(1, Math.round(Number(builderQuantity) || 1));
-        const unitPrice = Math.max(0, Number(builderUnitPrice) || 0);
-        const discount = Math.min(100, Math.max(0, Number(builderDiscount) || 0));
+        const qty = Math.max(1, Math.round(parsedQty));
+        const unitPrice = hasFinancialAccess ? Math.max(0, Math.round(parsedPrice)) : Math.max(0, Math.round(builderSuggestedPrice));
+        const discount = hasFinancialAccess ? Math.min(100, Math.max(0, parsedDiscount)) : 0;
 
         if (editingItemIndex !== null && orderForm.items[editingItemIndex]) {
             const existing = orderForm.items[editingItemIndex];
@@ -490,13 +516,39 @@
         e.preventDefault();
         formErrorMessage = '';
 
+        if (!orderForm.customer_id) {
+            formErrorMessage = 'Por favor selecciona un cliente para el pedido.';
+            return;
+        }
+
         if (!orderForm.committed_delivery_at) {
             formErrorMessage = 'Por favor selecciona un día en el calendario para comprometer la entrega.';
             return;
         }
 
         if (orderForm.items.length === 0) {
-            formErrorMessage = 'Agrega al menos un producto al pedido.';
+            if (builderProductId) {
+                formErrorMessage = "Tienes un producto seleccionado pendiente por agregar. Haz clic en '+ Agregar al Pedido' antes de crear el pedido.";
+            } else {
+                formErrorMessage = 'Agrega al menos un producto al pedido.';
+            }
+            return;
+        }
+
+        for (let i = 0; i < orderForm.items.length; i++) {
+            const line = orderForm.items[i];
+            if (Number(line.quantity) < 1 || isNaN(Number(line.quantity))) {
+                formErrorMessage = `La cantidad de la línea #${i + 1} debe ser al menos 1.`;
+                return;
+            }
+            if (hasFinancialAccess && (Number(line.unit_price) < 0 || isNaN(Number(line.unit_price)))) {
+                formErrorMessage = `El precio unitario de la línea #${i + 1} debe ser mayor o igual a 0.`;
+                return;
+            }
+        }
+
+        if (hasFinancialAccess && !isEditing && orderForm.has_initial_deposit && (!orderForm.initial_deposit || Number(orderForm.initial_deposit) <= 0)) {
+            formErrorMessage = 'Ingresa un monto válido mayor a 0 para el abono inicial.';
             return;
         }
 
@@ -617,7 +669,7 @@
                 </div>
             {/if}
 
-            <form onsubmit={handleSubmit} class="space-y-4 text-xs">
+            <form onsubmit={handleSubmit} novalidate class="space-y-4 text-xs">
                 <!-- CLIENTE Y MODALIDAD DE ENVÍO -->
                 <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
@@ -793,8 +845,7 @@
                                     <input
                                         id="ord-builder-price"
                                         type="number"
-                                        min="0"
-                                        step="100"
+                                        step="1"
                                         value={builderUnitPrice}
                                         oninput={(e) => handleBuilderPriceInput(e.target.value)}
                                         class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-2 text-slate-900 dark:text-white text-xs font-mono font-semibold focus:outline-none focus:border-[#4F46E5]"
@@ -810,9 +861,8 @@
                                     id="ord-builder-qty"
                                     type="number"
                                     step="1"
-                                    min="1"
                                     bind:value={builderQuantity}
-                                    oninput={(e) => (builderQuantity = Math.max(1, Math.round(Number(e.target.value)) || 1))}
+                                    oninput={() => { builderError = ''; }}
                                     class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-2 text-slate-900 dark:text-white text-xs font-mono font-bold text-center focus:outline-none focus:border-[#4F46E5]"
                                 />
                             </div>
@@ -825,10 +875,9 @@
                                     <input
                                         id="ord-builder-disc"
                                         type="number"
-                                        min="0"
-                                        max="100"
                                         step="0.5"
                                         bind:value={builderDiscount}
+                                        oninput={() => { builderError = ''; }}
                                         class="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl px-2.5 py-2 text-amber-600 dark:text-amber-300 text-xs font-mono font-semibold focus:outline-none focus:border-[#4F46E5]"
                                     />
                                 </div>
@@ -838,8 +887,7 @@
                                 <button
                                     type="button"
                                     onclick={addOrUpdateBuilderItem}
-                                    disabled={!builderProduct}
-                                    class="w-full px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors"
+                                    class="w-full px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs shadow-xs flex items-center justify-center gap-1.5 transition-colors"
                                 >
                                     <span>{editingItemIndex !== null ? '✓' : '+'}</span>
                                     <span>{editingItemIndex !== null ? 'Actualizar Línea' : 'Agregar al Pedido'}</span>
@@ -906,7 +954,7 @@
                                                 id="ord-line-price-{idx}"
                                                 type="number"
                                                 min="0"
-                                                step="100"
+                                                step="1"
                                                 bind:value={item.unit_price}
                                                 class="w-full bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg px-2 py-1.5 text-slate-900 dark:text-slate-200 text-xs font-mono font-medium focus:outline-none focus:border-[#4F46E5]"
                                             />
